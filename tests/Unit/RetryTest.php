@@ -17,7 +17,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 
 /**
- * The retry rules of notifylk/notify-new-laravel-app#654:
+ * The SDK's retry rules:
  * - any request: network errors and timeouts, 429, 503;
  * - sends: also 409 idempotency_key_in_progress, with the same key;
  * - GETs: also other 5xx;

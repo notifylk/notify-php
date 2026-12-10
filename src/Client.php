@@ -72,13 +72,19 @@ final class Client
      *   `http_client` you set timeouts on your client, and passing `timeout` or
      *   `connect_timeout` as well is an error.
      * - `request_factory`, `stream_factory`, `response_factory`: PSR-17
-     *   factories. Discovered when not given.
+     *   factories. When not given, php-http/discovery picks them in its own
+     *   order (nyholm/psr7, a dependency of the SDK, ranks high in it), not
+     *   necessarily your application's. Pass your own factories here, or pin
+     *   an implementation with the discovery plugin's `extra.discovery`
+     *   setting in your composer.json.
      * - `sleeper`: called with the seconds to wait between retries. Default
      *   usleep(). Mainly for tests.
      *
      * Without `http_client`, the SDK discovers the application's PSR-18 client
-     * with php-http/discovery. Guzzle 7 and Symfony HttpClient are set up with
-     * the timeouts above. Another discovered client keeps its own timeouts.
+     * with php-http/discovery. On Guzzle 7 and Symfony HttpClient 6.2+, the
+     * SDK's `timeout` and `connect_timeout` (default 30 and 10 seconds) replace
+     * the client's own timeouts; its other settings (proxy, CA bundle,
+     * middleware) are kept. Another discovered client keeps its own timeouts.
      * When no client is installed, a built-in cURL client applies both.
      *
      * @throws \InvalidArgumentException for an empty token or an invalid option
