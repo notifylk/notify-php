@@ -51,6 +51,7 @@
     },
     "scripts": {
         "test": "phpunit",
+        "smoke": "phpunit --testsuite smoke --group smoke",
         "stan": "phpstan analyse --memory-limit=1G",
         "cs": "php-cs-fixer check --diff",
         "cs:fix": "php-cs-fixer fix"
