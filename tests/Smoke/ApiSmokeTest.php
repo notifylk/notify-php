@@ -35,22 +35,20 @@ final class ApiSmokeTest extends TestCase
     #[Test]
     public function it_reads_the_account(): void
     {
-        $response = $this->client->transport()->request('GET', '/account');
+        $account = $this->client->account->get();
 
-        self::assertSame(200, $response->status());
-        self::assertNotNull($response->requestId());
-        self::assertArrayHasKey('balance', $response->data());
+        self::assertNotNull($account->requestId());
+        self::assertNotNull($account->balance()?->amount());
     }
 
     #[Test]
     public function it_pages_through_messages(): void
     {
-        $page = $this->client->transport()->page('/messages', ['per_page' => 2], static fn(array $item): array => $item);
+        $page = $this->client->messages->list(['per_page' => 2]);
 
         $count = 0;
         foreach ($page->autoPaginate() as $message) {
-            self::assertIsString($message['id'] ?? null);
-            self::assertStringStartsWith('msg_', $message['id']);
+            self::assertStringStartsWith('msg_', (string) $message->id());
             if (++$count === 5) {
                 break;
             }
@@ -64,7 +62,7 @@ final class ApiSmokeTest extends TestCase
     public function an_unknown_message_is_a_not_found_error_with_a_request_id(): void
     {
         try {
-            $this->client->transport()->request('GET', '/messages/msg_00000000000000000000000000');
+            $this->client->messages->get('msg_00000000000000000000000000');
             self::fail('Expected a NotFoundException.');
         } catch (NotFoundException $exception) {
             self::assertSame(404, $exception->status());
@@ -80,7 +78,7 @@ final class ApiSmokeTest extends TestCase
 
         $this->expectException(AuthenticationException::class);
 
-        $client->transport()->request('GET', '/account');
+        $client->account->get();
     }
 
     #[Test]
@@ -93,18 +91,19 @@ final class ApiSmokeTest extends TestCase
         }
 
         $key = 'smoke-' . bin2hex(random_bytes(8));
-        $body = ['from' => $from, 'to' => $to, 'body' => 'notify-php smoke test', 'client_ref' => $key];
+        $request = ['from' => $from, 'to' => $to, 'body' => 'notify-php smoke test', 'client_ref' => $key];
 
-        $first = $this->client->transport()->request('POST', '/messages', json: $body, isSend: true, idempotencyKey: $key);
-        $second = $this->client->transport()->request('POST', '/messages', json: $body, isSend: true, idempotencyKey: $key);
+        $first = $this->client->messages->send($request, ['idempotency_key' => $key]);
+        $second = $this->client->messages->send($request, ['idempotency_key' => $key]);
 
-        self::assertSame(201, $first->status());
         self::assertFalse($first->isReplayed());
         self::assertTrue($second->isReplayed());
-        self::assertSame(201, $second->status());
         self::assertNotNull($first->requestId());
         self::assertSame($first->requestId(), $second->requestId());
-        self::assertSame($first->data()['campaign'] ?? null, $second->data()['campaign'] ?? null);
+        $campaign = $first->campaign();
+        self::assertNotNull($campaign);
+        self::assertSame($campaign->id(), $second->campaign()?->id());
+        self::assertSame($first->toArray(), $second->toArray());
     }
 
     private static function env(string $name): string

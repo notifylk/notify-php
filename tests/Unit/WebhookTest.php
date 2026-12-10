@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Notify\Tests\Unit;
 
 use Notify\Exception\WebhookVerificationException;
+use Notify\Model\MessageStatus;
 use Notify\Model\WebhookEventType;
 use Notify\Webhook;
 use Nyholm\Psr7\ServerRequest;
@@ -82,13 +83,35 @@ final class WebhookTest extends TestCase
         self::assertSame('ආයුබෝවන්! ඔබගේ ඇණවුම / order #42 ✓', $events[0]->data()['body']);
         self::assertEquals(new \DateTimeImmutable('2026-07-10T09:30:20Z'), $events[0]->createdAt());
 
+        $message = $events[0]->message();
+        self::assertNotNull($message);
+        self::assertSame('msg_01JDQ3X7KC3M8T4ZP6R0N5EWAD', $message->id());
+        self::assertSame(MessageStatus::Undelivered, $message->statusEnum());
+        self::assertSame('ආයුබෝවන්! ඔබගේ ඇණවුම / order #42 ✓', $message->body());
+        self::assertSame('delivery', $message->error()?->stage());
+
         self::assertSame(WebhookEventType::BalanceLow, $events[1]->typeEnum());
+        self::assertNull($events[1]->message());
         self::assertSame(['amount' => '24.50', 'unit' => 'credit'], $events[1]->data()['balance']);
 
         self::assertSame('contact.created', $events[2]->type());
         self::assertNull($events[2]->typeEnum());
+        self::assertFalse($events[2]->isMessageEvent());
+        self::assertNull($events[2]->message());
         self::assertSame(['note' => 'a type this SDK version does not know'], $events[2]->data());
         self::assertSame('evt_01JDQ3X7KJ8M2N5P6R0T4VWXYZ', $events[2]->toArray()['id']);
+    }
+
+    #[Test]
+    public function a_message_event_whose_data_is_not_an_object_has_no_message(): void
+    {
+        $body = '{"events":[{"id":"evt_01JDQ3X7KE8M2N5P6R0T4VWXYZ","type":"message.read","data":"none"}]}';
+        $headers = self::headers(['webhook-signature' => self::sign(self::SECRET, self::ID, (string) self::NOW, $body)]);
+
+        $events = Webhook::verify($body, $headers, self::SECRET, now: self::NOW);
+
+        self::assertTrue($events[0]->isMessageEvent());
+        self::assertNull($events[0]->message());
     }
 
     #[Test]
@@ -444,6 +467,7 @@ final class WebhookTest extends TestCase
         self::assertNull($events[0]->typeEnum());
         self::assertNull($events[0]->createdAt());
         self::assertSame([], $events[0]->data());
+        self::assertNull($events[0]->message());
         self::assertNull($events[1]->id());
         self::assertNull($events[1]->createdAt());
     }

@@ -11,8 +11,9 @@ namespace Notify\Model;
  * An event can arrive more than once, in another request: deduplicate on id(),
  * not on the request's `webhook-id` header.
  *
- *  - `message.delivered`, `message.undelivered`, `message.failed`: data() is the
- *    message as `GET /messages/{id}` returns it.
+ *  - `message.delivered`, `message.undelivered`, `message.failed`: data() holds the
+ *    message in the shape `GET /messages/{id}` returns; message() returns it as a
+ *    Message.
  *  - `balance.low`: data() has `balance` (`amount` as a string, `unit`) and
  *    `threshold` (`fixed` or `last_reload`).
  *  - `webhook.test`: data() carries nothing you need to read.
@@ -48,16 +49,24 @@ final class WebhookEvent extends ApiObject
      */
     public function createdAt(): ?\DateTimeImmutable
     {
-        $value = $this->stringValue('created_at');
-        if ($value === null || preg_match('/^\d{4}-\d{2}-\d{2}T/', $value) !== 1) {
-            return null;
-        }
+        return $this->dateTimeValue('created_at');
+    }
 
-        try {
-            return new \DateTimeImmutable($value);
-        } catch (\Exception) {
-            return null;
-        }
+    /**
+     * Whether this is a `message.*` event, including `message.*` types the SDK does not know yet.
+     */
+    public function isMessageEvent(): bool
+    {
+        return str_starts_with($this->type() ?? '', 'message.');
+    }
+
+    /**
+     * For a `message.*` event, data() as a Message (the shape `$client->messages->get()`
+     * returns); null for other event types or when `data` is not an object.
+     */
+    public function message(): ?Message
+    {
+        return $this->isMessageEvent() ? $this->objectValue('data', Message::class) : null;
     }
 
     /**

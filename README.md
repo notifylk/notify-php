@@ -10,6 +10,7 @@ Looking for the v1 client? It lives on the [`1.x`](https://github.com/notifylk/n
 - [Installation](#installation)
 - [Creating a client](#creating-a-client)
 - [Sending messages](#sending-messages)
+- [Contacts and groups](#contacts-and-groups)
 - [Reading and listing](#reading-and-listing)
 - [Errors](#errors)
 - [Retries and idempotency](#retries-and-idempotency)
@@ -125,6 +126,23 @@ $result = $notify->messages->send([
 // Changed your mind? Cancel the campaign before it starts.
 $notify->campaigns->cancel($result->campaign()?->id());
 ```
+
+## Contacts and groups
+
+Sending adds new recipients to your contacts unless you pass `'save_contacts' => false`. You can also manage contacts and groups directly:
+
+```php
+$group = $notify->groups->create(['name' => 'Customers']);
+
+$contact = $notify->contacts->create([
+    'phone_number' => '+94771234567',
+    'first_name' => 'Nimal',
+    'group_id' => $group->id(),
+]);
+$contact->wasCreated(); // true for a new contact, false when the contact with this number was updated or restored
+```
+
+`contacts` and `groups` also have `list()`, `get()`, `update()` (replaces the fields), `patch()` (changes only the fields you pass) and `delete()`.
 
 ## Reading and listing
 
@@ -270,7 +288,7 @@ foreach ($events as $event) {
     }
 
     match ($event->type()) {
-        'message.delivered', 'message.undelivered', 'message.failed' => updateMessage($event->data()),
+        'message.delivered', 'message.undelivered', 'message.failed' => updateMessage($event->message()),
         'balance.low' => alertLowBalance($event->data()['balance']['amount']),
         default => null, // webhook.test, and types added later: acknowledge and ignore
     };
@@ -339,7 +357,7 @@ In your own tests, verify a recorded request by passing the time it was signed: 
 
 A secret that is empty, or not `whsec_` followed by base64, is a setup mistake rather than a bad request: it throws `InvalidArgumentException`.
 
-The events are `Notify\Model\WebhookEvent` objects with `id()`, `type()`, `typeEnum()` (a `Notify\Model\WebhookEventType`, or `null` for a type the SDK does not know), `createdAt()`, `data()` and `toArray()`. For `message.*` events, `data()` is the message as `$notify->messages->get()` returns it, and its `status` always matches the event type.
+The events are `Notify\Model\WebhookEvent` objects with `id()`, `type()`, `typeEnum()` (a `Notify\Model\WebhookEventType`, or `null` for a type the SDK does not know), `createdAt()`, `data()` (the event's `data` as an array) and `toArray()`. For `message.*` events, `message()` returns that data as a `Notify\Model\Message`, the same object `$notify->messages->get()` returns, and its `status()` always matches the event type; for other events it returns `null`.
 
 ## Development
 
