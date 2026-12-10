@@ -2,21 +2,26 @@
     "name": "notifylk/notify-php",
     "description": "Official PHP SDK for the Notify.lk API v2",
     "type": "library",
-    "keywords": ["notify.lk", "notifylk", "sms", "api", "sdk"],
+    "keywords": [
+        "notify.lk",
+        "notifylk",
+        "sms",
+        "api",
+        "sdk"
+    ],
     "homepage": "https://github.com/notifylk/notify-php",
     "license": "Apache-2.0",
     "require": {
         "php": "^8.1",
+        "nyholm/psr7": "^1.8",
         "php-http/discovery": "^1.19",
         "psr/http-client": "^1.0",
         "psr/http-factory": "^1.0",
-        "psr/http-factory-implementation": "^1.0",
         "psr/http-message": "^1.1 || ^2.0"
     },
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3.64",
         "guzzlehttp/guzzle": "^7.9",
-        "nyholm/psr7": "^1.8",
         "php-http/mock-client": "^1.6",
         "phpstan/phpstan": "^2.1",
         "phpunit/phpunit": "^10.5 || ^11.5 || ^12.0",
