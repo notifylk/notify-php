@@ -101,7 +101,7 @@ abstract class ApiObject implements \JsonSerializable
     protected function dateTimeValue(string $key): ?\DateTimeImmutable
     {
         $value = $this->data[$key] ?? null;
-        if (!\is_string($value) || preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i', $value) !== 1) {
+        if (!\is_string($value) || preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/iD', $value) !== 1) {
             return null;
         }
 

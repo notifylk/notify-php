@@ -19,6 +19,14 @@ final class BulkItemError extends ApiObject
     }
 
     /**
+     * The code as an enum, or null for a code the SDK does not know yet.
+     */
+    public function codeEnum(): ?BulkItemErrorCode
+    {
+        return $this->enumValue('code', BulkItemErrorCode::class);
+    }
+
+    /**
      * A human-readable message. Don't parse it.
      */
     public function message(): ?string

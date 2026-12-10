@@ -193,6 +193,30 @@ final class ResourcesTest extends ApiTestCase
         self::assertSame(self::REQUEST_ID, $failures[1]->error()->requestId());
     }
 
+    /**
+     * @return iterable<string, array{int, bool}>
+     */
+    public static function contactCreateStatuses(): iterable
+    {
+        yield '201 created' => [201, true];
+        yield '200 existing number updated' => [200, false];
+    }
+
+    #[Test]
+    #[DataProvider('contactCreateStatuses')]
+    public function creating_a_contact_says_whether_it_was_new(int $status, bool $created): void
+    {
+        $this->http->addResponse($this->json($status, ['data' => Spec::example('Contact')]));
+        $this->http->addResponse($this->json(200, ['data' => Spec::example('Contact')]));
+
+        $client = $this->client();
+        $contact = $client->contacts->create(['phone_number' => '+94771234567']);
+
+        self::assertSame($created, $contact->wasCreated());
+        self::assertSame(self::REQUEST_ID, $contact->requestId());
+        self::assertFalse($client->contacts->get('ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ')->wasCreated());
+    }
+
     #[Test]
     public function only_sends_carry_an_idempotency_key(): void
     {

@@ -9,6 +9,7 @@ use Notify\Model\Amount;
 use Notify\Model\AmountUnit;
 use Notify\Model\ApiObject;
 use Notify\Model\BulkItemError;
+use Notify\Model\BulkItemErrorCode;
 use Notify\Model\BulkItemResult;
 use Notify\Model\Campaign;
 use Notify\Model\CampaignFailureReason;
@@ -68,6 +69,33 @@ final class ModelsTest extends TestCase
 
         self::assertSame(array_keys($properties['error']['properties']), array_keys($error));
         $this->assertAccessorsRead(array_keys($error), BulkItemError::fromArray($error));
+    }
+
+    #[Test]
+    public function bulk_item_error_codes_match_the_spec(): void
+    {
+        $properties = Spec::schema('BulkItemResult')['properties'] ?? null;
+        self::assertIsArray($properties);
+        self::assertIsArray($properties['error']);
+        self::assertIsArray($properties['error']['properties']);
+        self::assertIsArray($properties['error']['properties']['code']);
+        $codes = $properties['error']['properties']['code']['enum'] ?? null;
+        self::assertIsArray($codes);
+
+        self::assertSame($codes, array_map(static fn(BulkItemErrorCode $code): string => $code->value, BulkItemErrorCode::cases()));
+        foreach ($codes as $code) {
+            self::assertSame($code, BulkItemError::fromArray(['code' => $code])->codeEnum()?->value);
+        }
+        self::assertNull(BulkItemError::fromArray(['code' => 'a_code_added_later'])->codeEnum());
+        self::assertSame('a_code_added_later', BulkItemError::fromArray(['code' => 'a_code_added_later'])->code());
+    }
+
+    #[Test]
+    public function a_timestamp_must_end_where_it_should(): void
+    {
+        self::assertNotNull(Group::fromArray(['created_at' => '2026-07-10T09:30:00Z'])->createdAt());
+        self::assertNull(Group::fromArray(['created_at' => "2026-07-10T09:30:00Z\n"])->createdAt());
+        self::assertNull(Group::fromArray(['created_at' => '2026-07-10T09:30:00Z trailing'])->createdAt());
     }
 
     #[Test]
@@ -176,6 +204,7 @@ final class ModelsTest extends TestCase
         yield 'negative zero' => ['-0.00', '0', 0];
         yield 'beyond float precision' => ['12345678901234567890.000000000000000001', '12345678901234567890', 1];
         yield 'not a decimal' => ['1e3', '1000', null];
+        yield 'trailing newline' => ["1.5\n", '1.5', null];
         yield 'other not a decimal' => ['1', '1,000', null];
     }
 
@@ -209,6 +238,10 @@ final class ModelsTest extends TestCase
         yield 'zero' => ['0.000', 0, 0];
         yield 'too many decimals' => ['0.125', 2, null];
         yield 'largest int' => ['9223372036854775807', 0, \PHP_INT_MAX];
+        yield 'smallest int' => ['-9223372036854775808', 0, \PHP_INT_MIN];
+        yield 'smallest int with decimals' => ['-92233720368547758.08', 2, \PHP_INT_MIN];
+        yield 'below the smallest int' => ['-9223372036854775809', 0, null];
+        yield 'trailing newline' => ["1.5\n", 1, null];
         yield 'overflow' => ['92233720368547758.08', 2, null];
         yield 'not a decimal' => ['abc', 2, null];
     }

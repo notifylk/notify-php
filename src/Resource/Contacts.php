@@ -36,6 +36,7 @@ final class Contacts extends AbstractResource
      *
      * Updating an existing contact only changes the fields you pass; pass a
      * field as null to clear it. A deleted contact with that number is restored.
+     * `wasCreated()` on the result tells a new contact (`201`) from an updated one (`200`).
      *
      * @param array{
      *     phone_number: string,
@@ -53,7 +54,7 @@ final class Contacts extends AbstractResource
     {
         $response = $this->transport->request('POST', '/contacts', json: self::params($params));
 
-        return Contact::fromArray(self::data($response), $response->requestId());
+        return Contact::fromCreateResponse(self::data($response), $response);
     }
 
     /**

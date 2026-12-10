@@ -14,7 +14,7 @@ namespace Notify\Model;
  */
 final class Amount extends ApiObject
 {
-    private const DECIMAL = '/^(-?)(\d+)(?:\.(\d+))?$/';
+    private const DECIMAL = '/^(-?)(\d+)(?:\.(\d+))?$/D';
 
     /**
      * The decimal amount as a string, e.g. `1200.50`.
@@ -101,9 +101,13 @@ final class Amount extends ApiObject
 
         $digits = ltrim($integer . str_pad($fraction, $decimals, '0'), '0');
         $digits = $digits === '' ? '0' : $digits;
-        $max = (string) \PHP_INT_MAX;
+        // The largest magnitude that fits: PHP_INT_MAX, or one more for a negative amount (PHP_INT_MIN).
+        $max = $negative ? substr((string) \PHP_INT_MIN, 1) : (string) \PHP_INT_MAX;
         if (\strlen($digits) > \strlen($max) || (\strlen($digits) === \strlen($max) && strcmp($digits, $max) > 0)) {
             return null;
+        }
+        if ($negative && $digits === $max) {
+            return \PHP_INT_MIN;
         }
 
         return $negative ? -(int) $digits : (int) $digits;

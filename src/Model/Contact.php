@@ -4,11 +4,38 @@ declare(strict_types=1);
 
 namespace Notify\Model;
 
+use Notify\Response;
+
 /**
  * A contact in the address book.
  */
 final class Contact extends ApiObject
 {
+    private bool $created = false;
+
+    /**
+     * @internal built by `$client->contacts->create()`
+     *
+     * @param array<string, mixed> $data the response's `data` object
+     */
+    public static function fromCreateResponse(array $data, Response $response): self
+    {
+        $contact = self::fromArray($data, $response->requestId());
+        $contact->created = $response->status() === 201;
+
+        return $contact;
+    }
+
+    /**
+     * Whether `$client->contacts->create()` created this contact (`201`),
+     * rather than updating, restoring or adding to the address book the
+     * contact that already had this number (`200`). False for a contact
+     * from any other operation.
+     */
+    public function wasCreated(): bool
+    {
+        return $this->created;
+    }
     /**
      * The contact id (`ct_...`).
      */
