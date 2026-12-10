@@ -40,6 +40,29 @@ final class BodyReadTest extends ApiTestCase
         }
     }
 
+    #[Test]
+    public function a_body_shorter_than_its_content_length_is_retried(): void
+    {
+        $this->http->addResponse(new Response(200, ['Content-Type' => 'application/json', 'Content-Length' => '40'], '{"data":'));
+        $this->http->addResponse($this->json(200, ['data' => ['name' => 'Acme Ltd']]));
+
+        $response = $this->client()->transport()->request('GET', '/account');
+
+        self::assertSame(['name' => 'Acme Ltd'], $response->data());
+        self::assertCount(2, $this->requests());
+    }
+
+    #[Test]
+    public function a_head_response_has_no_body_whatever_its_content_length(): void
+    {
+        $this->http->addResponse(new Response(200, ['Content-Length' => '40']));
+
+        $response = $this->client()->transport()->request('HEAD', '/account');
+
+        self::assertSame(200, $response->status());
+        self::assertCount(1, $this->requests());
+    }
+
     private function failingResponse(): Response
     {
         FailingStreamWrapper::register();

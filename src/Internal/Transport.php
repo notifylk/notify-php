@@ -82,7 +82,7 @@ final class Transport
 
             try {
                 $psrResponse = $this->httpClient->sendRequest($request);
-                $response = Response::fromPsr($psrResponse, self::readBody($psrResponse));
+                $response = Response::fromPsr($psrResponse, self::readBody($psrResponse, $method));
             } catch (ClientExceptionInterface|BodyReadException $exception) {
                 $connectionException = new ApiConnectionException(
                     'Could not reach the Notify.lk API: ' . $exception->getMessage(),
@@ -129,18 +129,24 @@ final class Transport
      * Reads the whole body. Some clients (Symfony's Psr18Client) stream it
      * lazily, so a timeout or a dropped connection can surface here, as an
      * exception or only as a PHP warning and a truncated body. Both become a
-     * BodyReadException, which is retried like a network error.
+     * BodyReadException, which is retried like a network error. A body
+     * shorter than its Content-Length is treated the same way, in case the
+     * stream implementation silenced the warning.
      *
      * @throws BodyReadException
      */
-    private static function readBody(ResponseInterface $response): string
+    private static function readBody(ResponseInterface $response, string $method): string
     {
         $warning = null;
         set_error_handler(static function (int $level, string $message) use (&$warning): bool {
+            if ((error_reporting() & $level) === 0) {
+                // Silenced with @: leave it to PHP's default handling.
+                return false;
+            }
             $warning ??= $message;
 
             return true;
-        });
+        }, \E_WARNING | \E_USER_WARNING);
 
         try {
             $stream = $response->getBody();
@@ -156,6 +162,16 @@ final class Transport
 
         if ($warning !== null) {
             throw new BodyReadException('Could not read the response body: ' . $warning);
+        }
+
+        $contentLength = $response->getHeaderLine('Content-Length');
+        $encoding = strtolower($response->getHeaderLine('Content-Encoding'));
+        if ($method !== 'HEAD'
+            && !\in_array($response->getStatusCode(), [204, 304], true)
+            && ($encoding === '' || $encoding === 'identity')
+            && preg_match('/^\d+$/', $contentLength) === 1
+            && \strlen($body) < (int) $contentLength) {
+            throw new BodyReadException(\sprintf('Could not read the response body: got %d of %s bytes.', \strlen($body), $contentLength));
         }
 
         return $body;

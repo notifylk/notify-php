@@ -13,7 +13,7 @@
     "license": "Apache-2.0",
     "require": {
         "php": "^8.1",
-        "nyholm/psr7": "^1.8",
+        "nyholm/psr7": "^1.8.1",
         "php-http/discovery": "^1.19",
         "psr/http-client": "^1.0",
         "psr/http-factory": "^1.0",
@@ -23,7 +23,7 @@
         "friendsofphp/php-cs-fixer": "^3.64",
         "guzzlehttp/guzzle": "^7.9",
         "php-http/mock-client": "^1.6",
-        "phpstan/phpstan": "^2.1",
+        "phpstan/phpstan": "^2.1.22",
         "phpunit/phpunit": "^10.5 || ^11.5 || ^12.0",
         "symfony/http-client": "^6.4 || ^7.0"
     },
