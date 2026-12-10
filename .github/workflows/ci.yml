@@ -39,6 +39,33 @@ jobs:
       - name: Run tests
         run: vendor/bin/phpunit
 
+  consumer:
+    name: Consumer install (discovery plugin not allowed, no HTTP client)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sdk
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.1'
+          extensions: curl
+          coverage: none
+
+      - name: Install the SDK into a fresh project
+        run: |
+          mkdir consumer
+          cd consumer
+          echo '{"name": "acme/consumer", "require": {}}' > composer.json
+          composer config allow-plugins.php-http/discovery false
+          composer config repositories.sdk '{"type": "path", "url": "../sdk", "options": {"symlink": false, "versions": {"notifylk/notify-php": "2.0.x-dev"}}}'
+          composer require --no-interaction --no-progress notifylk/notify-php:2.0.x-dev
+
+      - name: Construct a client
+        working-directory: consumer
+        run: php ../sdk/tests/Consumer/check.php vendor/autoload.php
+
   static:
     name: PHPStan and code style
     runs-on: ubuntu-latest
