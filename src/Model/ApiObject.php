@@ -95,6 +95,24 @@ abstract class ApiObject implements \JsonSerializable
     }
 
     /**
+     * An ISO 8601 timestamp (`2026-07-10T09:30:00Z`), or null when the field is
+     * absent, null or not such a timestamp.
+     */
+    protected function dateTimeValue(string $key): ?\DateTimeImmutable
+    {
+        $value = $this->data[$key] ?? null;
+        if (!\is_string($value) || preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i', $value) !== 1) {
+            return null;
+        }
+
+        try {
+            return new \DateTimeImmutable($value);
+        } catch (\Exception) {
+            return null;
+        }
+    }
+
+    /**
      * @return array<mixed>|null
      */
     protected function arrayValue(string $key): ?array

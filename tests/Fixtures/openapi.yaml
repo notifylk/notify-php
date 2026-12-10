@@ -1,0 +1,3239 @@
+openapi: 3.1.0
+
+info:
+  title: Notify.lk API v2
+  version: 2.0.0
+  license:
+    name: Proprietary
+    url: https://www.notify.lk/terms-of-use
+  description: |
+    Messaging API for Notify.lk.
+
+    ## Beta
+    API v2 is in beta. It is ready to build on: the endpoints, fields and
+    behaviour documented here are what the API does today, and the
+    "Compatibility" promise below applies during the beta as it will after
+    it. While in beta, v2 is enabled per account. To use it before the
+    public launch, contact support at
+    [support@notify.lk](mailto:support@notify.lk) and we will turn it on for
+    your account. Notable changes are announced by email to the accounts
+    that use v2, and in this reference.
+
+    If a breaking change ever becomes unavoidable during the beta, we will
+    announce it to the accounts using v2 in advance.
+
+    ## Concepts
+    - A **message** is one message to one recipient on one channel. Every
+      message has its own id and status you can poll.
+    - A **campaign** groups the messages created by one send request (or one
+      item of a bulk request) and carries the shared fields: channel, body,
+      sender ID, client_ref, schedule.
+    - Each item in the `messages` list of `POST /messages/bulk` is one body
+      for one or more recipients, not a single message: it becomes one
+      campaign, and each of its recipients becomes one message.
+
+    ## Channels
+    Every message and campaign has a `channel`. `sms` is currently the only
+    channel, and it is the default when a send request does not set
+    `channel`. Any other value is rejected with `422 validation_failed`.
+
+    `GET /messages` and `GET /campaigns` return every channel unless you
+    filter them with `?channel=`. Fields that only make sense for SMS
+    (`unicode`, `segments`) are documented as such and are `null` on other
+    channels.
+
+    ## Compatibility
+    Within v2, changes are additive. Without a new API version, we may add:
+
+    - new endpoints, and new optional request fields and query parameters;
+    - new fields in response objects;
+    - new values in `channel`, in message and campaign `status`, in
+      `failure_reason`, in error `code` and in an amount's `unit`;
+    - new channels, whose messages and campaigns then appear in unfiltered
+      lists;
+    - new webhook event types, and new fields in a webhook event or its
+      `data`.
+
+    Build your integration to ignore response fields it does not know, and
+    to handle an unknown enum value gracefully (for example, treat an
+    unknown message status as not final yet). Pass `channel` on lists if you
+    only want the channels you handle. Anything that would break a correct
+    integration (removing or renaming a field, changing a type or a
+    default, making an optional field required) ships in a new API version.
+
+    ## Phone numbers
+    All phone numbers are E.164 formatted (`+94771234567`), in requests and
+    responses. Numbers from countries not yet supported for delivery are
+    rejected with an `unsupported_destination` error — check
+    `details.supported_countries`.
+
+    ## Address book
+    Sending adds each recipient to your contacts, unless you pass
+    `save_contacts: false` on `POST /messages` (or on a `POST /messages/bulk`
+    item):
+
+    - An unknown number becomes a new contact. With `save_contacts: false` it
+      is stored outside the address book instead: it is not listed by the
+      contacts API, in groups or exports, and "send to all" skips it.
+    - An existing contact is used as it is. Its names and groups are not
+      changed.
+    - A deleted contact is restored, as the dashboard does. It rejoins the
+      address book, or with `save_contacts: false` it is restored outside
+      it. Its names are kept; the groups it left when deleted are not.
+    - A number stored by an earlier `save_contacts: false` send joins the
+      address book on a later send with `save_contacts: true` (the default),
+      or through `POST /contacts`. Another `save_contacts: false` send keeps
+      it out.
+
+    `[fname]` / `[lname]` use the names on the recipient's contact in every
+    case, including a restored one.
+
+    Recipients are added to the address book before the send is billed. A
+    send refused with `402 insufficient_balance` or `503` sends and bills
+    nothing, but the contacts it created or restored are kept.
+
+    ## Statuses
+    Message: `queued` → `sent` → `delivered`, or one of the terminal failure
+    statuses `failed` and `undelivered`:
+
+    - `queued`: not yet accepted by the mobile operator.
+    - `sent`: the operator accepted it; waiting for its delivery report.
+    - `delivered`: the operator confirmed delivery to the handset.
+    - `failed`: the operator did not accept it, so it never left for the
+      handset. `error.stage` is `submission`.
+    - `undelivered`: the operator accepted it, then reported that it could
+      not deliver it. `error.stage` is `delivery`.
+
+    A `failed` or `undelivered` message has an `error` saying why; see the
+    Message schema. Every other message has `error: null`.
+
+    Campaign: `scheduled` / `processing` / `queued` / `sent` / `failed` /
+    `cancelled`. Once its messages exist, a campaign is `queued` while any of
+    them is `queued`, and `sent` once none is. Its `sent` count is the
+    number of messages the operator accepted, whatever happened to them
+    afterwards: those with status `sent`, `delivered` or `undelivered`.
+
+    New statuses may be added, for example for channels that report more
+    steps than SMS; see "Compatibility".
+
+    ## Scheduled sends
+    Requests with `schedule_at` return `202` and no per-recipient messages —
+    they are created (and billed) when the schedule fires. Poll
+    `GET /campaigns/{id}` until the status leaves `scheduled`, then fetch the
+    messages via `GET /messages?campaign_id=...`.
+
+    `schedule_at` must be an ISO 8601 date-time with an explicit offset, such
+    as `2026-07-10T15:00:00+05:30` or `2026-07-10T09:30:00Z` (fractional
+    seconds are allowed). Relative values such as `tomorrow` and times
+    without an offset are rejected. It must be in the future and within the
+    scheduling window: 90 days ahead by default. The window is configured
+    per server, and the `422` message for a time beyond it states the limit
+    in force.
+
+    Nothing is billed until the schedule fires. Until then you can cancel the
+    campaign with `POST /campaigns/{id}/cancel`; a cancelled campaign is never
+    sent or billed.
+
+    If the campaign cannot be sent when the schedule fires, it becomes
+    `failed` without being billed, with `failure_reason`
+    `insufficient_balance` (the balance does not cover it) or
+    `sender_id_unavailable` (its sender ID was deactivated or withdrawn in
+    the meantime).
+
+    ## Errors
+    Every error response under `/v2` has the shape
+    `{"error": {"code", "message", "fields"?, "details"?, "request_id", "doc_url"}}`.
+    Branch on `code`, not on `message`. New codes may be added; handle an
+    unknown code by its HTTP status. `request_id` equals the response's
+    `X-Request-Id` header, and `doc_url` links to the API reference.
+
+    | Status | Code | Meaning |
+    | --- | --- | --- |
+    | 400 | `invalid_json` | The body has a JSON `Content-Type` but cannot be parsed. Nothing is validated or sent. |
+    | 400 | `invalid_idempotency_key` | The `Idempotency-Key` header is empty or too long. |
+    | 400 | `bad_request` | The request could not be understood. |
+    | 401 | `unauthenticated` | Missing, invalid, expired or revoked token. |
+    | 402 | `insufficient_balance` | The balance cannot cover the send; see `details.required` and `details.available`. |
+    | 403 | `account_inactive` | The account behind the token is inactive. |
+    | 403 | `api_access_not_enabled` | API v2 is not enabled for the account behind the token yet. |
+    | 403 | `insufficient_scope` | The token lacks the scope this operation needs; see `details.required_scopes` (any one of them is enough). |
+    | 403 | `forbidden` | The token may not perform this action. |
+    | 404 | `not_found` | Unknown path, or a resource that does not exist on your account. |
+    | 405 | `method_not_allowed` | The path exists but not for this HTTP method. Any path in this reference can return it for a method it does not list, except `HEAD`, which is answered like `GET` wherever `GET` exists. The `Allow` header lists the supported methods. |
+    | 409 | `idempotency_key_in_progress` | An earlier request with the same `Idempotency-Key` is still running. |
+    | 409 | `idempotency_key_interrupted` | An earlier request with the same `Idempotency-Key` was interrupted after it started and its response was lost; see `details.campaign_ids` for the campaigns it created. Send anything missing with a new key. |
+    | 409 | `campaign_not_cancellable` | The campaign is not a scheduled campaign that is still waiting; see `details.status`. |
+    | 409 | `conflict` | The request conflicts with the resource's current state. |
+    | 413 | `payload_too_large` | The request body is too large. |
+    | 415 | `unsupported_media_type` | The body is not in a supported format. |
+    | 422 | `validation_failed` | A field is invalid; see `fields`. |
+    | 422 | `unsupported_destination` | A recipient's country is not yet supported; see `details.supported_countries`. |
+    | 422 | `invalid_sender_id` | `from` is not an active sender ID on your account. |
+    | 422 | `no_valid_recipients` | None of the recipients could be used. |
+    | 422 | `idempotency_key_reused` | The `Idempotency-Key` was used for a different request. |
+    | 429 | `rate_limited` | Rate limit exceeded; wait `Retry-After` seconds. |
+    | 4xx | `http_error` | Any other client error. |
+    | 500 | `server_error` | Unexpected error. Quote the `X-Request-Id` to support. |
+    | 503 | `service_unavailable` | Temporarily unavailable (e.g. maintenance); honour `Retry-After` when present. A send endpoint also returns it when other sends from your account were in flight at the same moment: nothing was sent or billed, and the same request can safely be retried after `Retry-After`. |
+
+    Every operation can return `401 unauthenticated`, `403 account_inactive`,
+    `429 rate_limited` and `500 server_error`, and lists them. `405` is not
+    listed on the operations: it is the answer for a method the path does
+    not have, documented once as the `MethodNotAllowed` response.
+
+    `POST /messages/bulk` reports problems inside one item on that item
+    instead of failing the whole request; see that endpoint.
+
+    ## Idempotent sends
+    `POST /messages` and `POST /messages/bulk` accept an `Idempotency-Key`
+    header (any unique string up to 255 characters, e.g. a UUID). Send the
+    same key when retrying after a timeout or network error:
+
+    - A retry with the same key and the same payload never sends or bills
+      again. It returns the original status, body, `X-Request-Id` and
+      `Location`, plus an `Idempotent-Replayed: true` header.
+    - Reusing a key with a different payload (or on the other send endpoint)
+      is rejected with `422 idempotency_key_reused`.
+    - While the first request is still running, a retry gets
+      `409 idempotency_key_in_progress`; retry again shortly.
+    - If the first request was interrupted on our side and never answered,
+      the key is not blocked for its lifetime: after a few minutes a retry
+      runs normally when that request had sent nothing, and otherwise gets
+      `409 idempotency_key_interrupted` with the campaigns it created in
+      `details.campaign_ids` (absent when they cannot be determined; check
+      `GET /messages` by `client_ref`). Send anything missing with a new key.
+    - `4xx` and `503` responses never send or bill anything, so they release
+      the key and you may retry with the same key (after fixing the request,
+      for a `4xx`). Every other response, including other `5xx`, is replayed
+      for the lifetime of the key.
+    - Keys are scoped to your account and expire after 24 hours.
+
+    ## Request IDs
+    Every response carries an `X-Request-Id` header, including errors
+    returned before authentication (`401`, the failed-authentication `429`)
+    and unknown paths. Error bodies repeat it as `error.request_id`. Log it
+    and quote it to support when reconciling a request. Treat it as an
+    opaque string (currently a UUID); do not parse it.
+
+    ## Amounts
+    Balances and costs are objects such as
+    `{"amount": "1200.50", "unit": "credit"}`. `amount` is a decimal number
+    written as a string, so it stays exact: parse it with a decimal type,
+    not a float, and don't assume how many decimal places it has. `unit`
+    says what the amount counts. Every amount is in `credit` today; new
+    units may be added (see "Compatibility").
+
+    ## Timestamps
+    Every timestamp in a response (`created_at`, `scheduled_at`, `sent_at`,
+    `delivered_at`, ...) is ISO 8601 in UTC with a `Z` suffix, e.g.
+    `2026-07-10T09:30:00Z`. Timestamps you send (`schedule_at`,
+    `from_date`, `to_date`) may use any offset.
+
+    ## Pagination
+    List endpoints are cursor-paginated. `meta.has_more` says whether
+    another page follows, and `links.next` is the absolute URL of that page
+    (your query parameters plus the next cursor), or `null` on the last
+    page. Follow `links.next` until it is `null`, or pass `meta.next_cursor`
+    as `cursor` yourself. Cursors are opaque, URL-safe strings: don't parse
+    or build them.
+
+    ## Ids
+    Resources are identified by opaque string ids with a prefix naming the
+    resource: `cmp_` (campaign), `msg_` (message), `ct_` (contact),
+    `grp_` (group) and `evt_` (webhook event), followed by 26 characters, e.g.
+    `cmp_01JDQ3X7K9V2M8T4ZP6R0N5EWA`. Store and compare them as whole
+    strings; don't parse them or rely on their order. In a path, an id with
+    the wrong prefix or one that is not on your account gets
+    `404 not_found`.
+
+    ## Created resources
+    `201 Created` responses carry a `Location` header with the absolute URL
+    of the new resource: `POST /contacts` and `POST /groups` point at the
+    contact or group, `POST /messages` at the campaign it created (also on
+    its `202` for a scheduled send). `POST /messages/bulk` answers `200` and
+    has no `Location`; read each item's `campaign.id`.
+
+    ## Rate limiting
+    Each request counts against one of three per-account buckets. The
+    defaults are:
+
+    | Bucket | Operations | Requests per minute |
+    | --- | --- | --- |
+    | Sends | `POST /messages`, `POST /messages/bulk`, `POST /campaigns/{id}/cancel` | 120 |
+    | Campaign list | `GET /campaigns` | 30 |
+    | Everything else | All other operations | 120 |
+
+    The buckets are independent: sending does not use up the budget for
+    reads, and the other way round. Every response to a request whose token
+    authenticated carries `X-RateLimit-Limit` and `X-RateLimit-Remaining`
+    for the bucket the request counted against (this includes `403
+    account_inactive`). Responses to requests that did not authenticate
+    (`401`, and the failed-authentication `429` below) carry neither. Over
+    the limit, you get `429 rate_limited` with a `Retry-After` header
+    (seconds) and `X-RateLimit-Reset` (the Unix time the bucket allows
+    requests again).
+
+    Failed authentication is limited by client IP, before the token is
+    checked. Only `401` responses to requests that sent a bearer token
+    count; a request without a token never does. There are two limits per
+    minute:
+
+    - 20 failures with the same token from one IP. Further requests with
+      that token from that IP get `429 rate_limited`, while other tokens
+      from the same IP keep working.
+    - 60 failures in total from one IP, whatever the token. Then every
+      request from that IP gets `429 rate_limited`, including requests with
+      valid tokens.
+
+    Both carry `Retry-After` and last until the minute is over. Requests
+    that authenticate never count. If you see one, check that your
+    integration is not retrying with a revoked or expired token.
+
+    ## Webhooks
+    Instead of polling, you can have us POST events to your server. Register
+    one HTTPS URL in the dashboard under Settings → Webhooks and choose the
+    event types you want. The same page shows the endpoint's signing secret,
+    lets you send a test event and lists recent deliveries. The request is
+    documented under "Webhooks" as `events`.
+
+    ### Event types
+    | Type | Sent when |
+    | --- | --- |
+    | `message.delivered` | The operator confirmed delivery to the handset. |
+    | `message.undelivered` | The operator accepted the message, then reported that it could not deliver it. |
+    | `message.failed` | The operator did not accept the message. |
+    | `balance.low` | The balance reached one of the two low-balance thresholds: at or below 25 credits, or below 10% of the last top-up. |
+    | `webhook.test` | You pressed "Send test event" in Settings. |
+
+    Of the `message.*` and `balance.low` types, you receive only those you
+    subscribed to; a new endpoint is subscribed to all of them. There is no
+    event for a message reaching `sent`: its delivery report follows as
+    `message.delivered` or `message.undelivered`. `message.*` events cover
+    every message on your account, however it was sent. This list, and the
+    schemas below, cover only today's types; more will be added (see
+    "Compatibility"). Acknowledge an event of a type you do not know with a
+    `2xx` and ignore it.
+
+    ### Request body
+    Every request is a batch: `{"events": [...]}` with 1 to 100 events, each
+    `{"id", "type", "created_at", "data"}`. Events in one request may have
+    different types.
+
+    - `message.*`: `data` is the message exactly as `GET /messages/{id}`
+      returns it (the Message schema). `data.status` and `data.error` always
+      match the event's `type`, even when the message has moved on since.
+      The other fields describe the message when the request was built.
+    - `balance.low`: `data` has the balance, in the same shape as
+      `GET /account` reports it, and which threshold tripped.
+    - `webhook.test`: `data` carries nothing you need to read.
+
+    ### Delivery
+    - **At least once, in any order.** The same event can arrive more than
+      once, and events can arrive in any order, within a request and across
+      requests. Deduplicate on `events[].id`, which never changes for an
+      event. A message can rarely go `undelivered` and later `delivered`,
+      when the operator first reports an unknown state and then confirms
+      delivery; `GET /messages/{id}` shows the same.
+    - **Success** is any `2xx` response within 10 seconds, and it covers
+      every event in the request. Anything else is a failure: another
+      status (redirects are not followed, so a `3xx` is a failure too), a
+      timeout, a TLS or connection error. Answer quickly and do slow work
+      after responding.
+    - **Latency.** An event usually reaches you 10 to 20 seconds after it
+      happens.
+    - **Retries.** After a failure we pause the whole endpoint and try
+      again after 1 minute, 5 minutes, 30 minutes and 2 hours, then every
+      6 hours. A retry is a new request with a new `webhook-id`, and its
+      batch may group events differently. Events keep collecting
+      meanwhile and are sent once the endpoint answers again.
+    - **Expiry.** An event not delivered within 24 hours of `created_at` is
+      dropped and never sent. Reconcile with `GET /messages` if your
+      endpoint was down for longer.
+    - **Auto-disable.** An endpoint that has failed continuously for 3 days
+      is disabled and the account is emailed. A disabled endpoint collects
+      no events; re-enable it in Settings.
+    - **HTTPS only.** The URL must use `https` and resolve to a public
+      address. It is checked when you save it and again before every
+      request.
+    - **Source IP.** Every webhook request comes from either of these
+      static IP addresses: `52.58.66.82` or `52.58.5.45`. If you allowlist
+      source addresses, allow both. Settings → Webhooks lists them too.
+
+    ### Headers
+    - `webhook-id`: unique per request. It identifies the request, not an
+      event: requests are batches, so deduplicate on `events[].id`. (This
+      differs from the Standard Webhooks specification, where it is the
+      event id.)
+    - `webhook-timestamp`: when the request was signed, in Unix seconds.
+    - `webhook-signature`: `v1,<signature>`, where `<signature>` is the
+      base64 HMAC-SHA256 of `{webhook-id}.{webhook-timestamp}.{raw body}`.
+      We send exactly one `v1,<signature>` today. As in Standard Webhooks,
+      split the header on spaces and check each entry, accepting the
+      request if any `v1` one matches, so that your code keeps working if
+      we later send several signatures during a secret rotation.
+    - `User-Agent`: `Notify.lk-Webhooks/1.0`.
+    - `Content-Type`: `application/json`.
+
+    ### Verifying a request
+    The secret looks like `whsec_` followed by base64. The HMAC key is the
+    decoded bytes of the part after `whsec_`, not the string itself.
+    Signatures follow the [Standard Webhooks](https://www.standardwebhooks.com)
+    specification, so its libraries can verify our requests.
+
+    1. Read the raw request body, before any JSON parsing: re-encoding the
+       JSON changes the bytes and breaks the signature.
+    2. Reject the request if `webhook-timestamp` is more than 5 minutes away
+       from your clock, to stop replays.
+    3. Compute the base64 HMAC-SHA256 of
+       `{webhook-id}.{webhook-timestamp}.{raw body}` with the decoded key.
+    4. Compare it with each `v1` signature in `webhook-signature` using a
+       constant-time comparison. Reject the request if none matches.
+
+    PHP:
+
+    ```php
+    $body = file_get_contents('php://input');
+    $id = $_SERVER['HTTP_WEBHOOK_ID'];
+    $timestamp = $_SERVER['HTTP_WEBHOOK_TIMESTAMP'];
+    $key = base64_decode(substr($secret, strlen('whsec_')));
+    $expected = base64_encode(hash_hmac('sha256', "{$id}.{$timestamp}.{$body}", $key, true));
+
+    $signatures = explode(' ', $_SERVER['HTTP_WEBHOOK_SIGNATURE']);
+
+    $valid = abs(time() - (int) $timestamp) <= 300
+        && array_filter($signatures, fn ($signature) => hash_equals("v1,{$expected}", $signature)) !== [];
+    ```
+
+    Node.js (`body` is the raw body as a `Buffer`):
+
+    ```js
+    const crypto = require('node:crypto');
+
+    const id = req.headers['webhook-id'];
+    const timestamp = req.headers['webhook-timestamp'];
+    const signatures = req.headers['webhook-signature'].split(' ');
+    const key = Buffer.from(secret.slice('whsec_'.length), 'base64');
+    const expected = 'v1,' + crypto.createHmac('sha256', key)
+      .update(`${id}.${timestamp}.`).update(body).digest('base64');
+
+    const valid = Math.abs(Date.now() / 1000 - Number(timestamp)) <= 300
+      && signatures.some((signature) => {
+        const a = Buffer.from(signature), b = Buffer.from(expected);
+        return a.length === b.length && crypto.timingSafeEqual(a, b);
+      });
+    ```
+
+servers:
+  - url: https://api.notify.lk/v2
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Messages
+    description: Send SMS and track per-recipient delivery.
+  - name: Campaigns
+    description: Aggregates over the messages of one send request, and cancelling a scheduled one.
+  - name: Account
+    description: The account and its credit balance.
+  - name: Contacts
+    description: Address book management.
+  - name: Groups
+    description: Contact groups.
+  - name: Webhooks
+    description: Events we POST to your server. See "Webhooks" for delivery, retries and signature verification.
+
+paths:
+  /messages:
+    post:
+      tags: [Messages]
+      operationId: sendMessage
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl -X POST https://api.notify.lk/v2/messages \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN" \
+              -H "Content-Type: application/json" \
+              -H "Idempotency-Key: 6f1c2b9e-8d4a-4f3e-9b7a-2c5d1e0f3a41" \
+              -d '{
+                "from": "MyBrand",
+                "to": ["+94771234567", "+94712345678"],
+                "body": "Hello!",
+                "client_ref": "order-1234"
+              }'
+      security:
+        - bearerAuth: ['messages:send']
+      summary: Send a message to one or more recipients
+      description: |
+        Counts against the sends rate-limit bucket (120 requests per minute
+        by default, shared with `POST /messages/bulk`), not the budget for
+        other operations.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMessageRequest'
+            examples:
+              simple:
+                value:
+                  from: MyBrand
+                  to: '+94771234567'
+                  body: Hello!
+              multiple:
+                value:
+                  from: MyBrand
+                  to: ['+94771234567', '+94712345678']
+                  body: Hello!
+                  client_ref: order-1234
+              scheduled:
+                value:
+                  from: MyBrand
+                  to: '+94771234567'
+                  body: Hello!
+                  schedule_at: '2026-07-10T14:30:00+05:30'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '201':
+          description: Messages created and queued for delivery.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+            Location:
+              $ref: '#/components/headers/CampaignLocation'
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendResult'
+        '202':
+          description: Scheduled campaign accepted; messages are created when it fires.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+            Location:
+              $ref: '#/components/headers/CampaignLocation'
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '402':
+          $ref: '#/components/responses/InsufficientBalance'
+        '409':
+          $ref: '#/components/responses/IdempotencyKeyInProgress'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '503':
+          description: |
+            `service_unavailable`: other sends from your account were in
+            flight at the same moment and this one could not be completed.
+            Nothing was sent or billed; retry the same request (with the same
+            `Idempotency-Key`, if any) after `Retry-After` seconds.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+            Retry-After:
+              description: Seconds to wait before retrying.
+              required: true
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              example:
+                error:
+                  code: service_unavailable
+                  message: Another send from this account was being processed at the same time, so this one could not be completed. Nothing was sent or billed; retry the same request.
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
+    get:
+      tags: [Messages]
+      operationId: listMessages
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl "https://api.notify.lk/v2/messages?status=delivered&per_page=20" \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+      security:
+        - bearerAuth: ['messages:read']
+      summary: List messages
+      parameters:
+        - $ref: '#/components/parameters/ChannelFilter'
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/MessageStatus'
+        - name: campaign_id
+          in: query
+          description: |
+            Only the messages of this campaign: its `id` as returned in
+            `campaign.id` (`cmp_…`). Any other value is rejected with `422`;
+            an id that is not one of your campaigns lists nothing.
+          schema:
+            $ref: '#/components/schemas/CampaignId'
+        - name: client_ref
+          in: query
+          schema:
+            type: string
+            maxLength: 64
+        - $ref: '#/components/parameters/FromDate'
+        - $ref: '#/components/parameters/ToDate'
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '200':
+          description: Messages, newest first.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta, links]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Message'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+                  links:
+                    $ref: '#/components/schemas/CursorLinks'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /messages/bulk:
+    post:
+      tags: [Messages]
+      operationId: sendBulkMessages
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl -X POST https://api.notify.lk/v2/messages/bulk \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN" \
+              -H "Content-Type: application/json" \
+              -H "Idempotency-Key: 0b8e5c3a-71d2-4a9f-8e61-5f2c4d7b9a10" \
+              -d '{
+                "messages": [
+                  {
+                    "from": "MyBrand",
+                    "to": "+94771234567",
+                    "body": "Your order 1234 has shipped.",
+                    "client_ref": "order-1234"
+                  },
+                  {
+                    "from": "MyBrand",
+                    "to": ["+94712345678", "+94763456789"],
+                    "body": "Your order 1235 is ready for pickup.",
+                    "client_ref": "order-1235"
+                  }
+                ]
+              }'
+      security:
+        - bearerAuth: ['messages:send']
+      summary: Send multiple messages with different bodies in one request
+      description: |
+        Each item in `messages` is one body for one or more recipients. It
+        becomes one campaign, and each of its recipients becomes one message.
+        Items are submitted in order and are independent: a failing item
+        does not stop or undo the others — inspect each entry of
+        `data.results`. A failed item is never sent or billed.
+
+        **Whole-request errors.** Only the structure of the request is
+        checked up front, and failing it rejects the whole request with `422
+        validation_failed` before anything is sent: `messages` missing, not a
+        list, empty or longer than 100 items; an item that is not an object;
+        more than 1000 recipients in total; or an invalid top-level field
+        (`schedule_at`). The items that pass their own checks are then
+        estimated against the account balance together; if they cannot be
+        afforded the request fails with `402 insufficient_balance` before any
+        item is submitted.
+
+        **Per-item errors.** Everything about a single item is checked on that
+        item only, with the same rules and codes as `POST /messages`. An item
+        that fails is reported as `status: failed` with an `error` (see
+        `BulkItemResult.error.code`), and the other items are still sent:
+
+        - `validation_failed`: a field of the item is missing or invalid, a
+          recipient is not a valid E.164 number, or the body is too long,
+          including once `[fname]` / `[lname]` are filled in. `error.fields`
+          holds the messages, keyed by the field inside the item (e.g. `body`,
+          `to.1`).
+        - `invalid_sender_id`: `from` is not an active sender ID on your
+          account.
+        - `unsupported_destination`: a recipient is in a country not yet
+          supported (see `error.details.supported_countries`).
+        - `insufficient_balance`: the balance ran out by the time this item
+          was billed.
+        - `no_valid_recipients`: none of the item's recipients could be used.
+        - `service_unavailable`: other sends from your account were in flight
+          at the same moment. The item was not sent or billed and can be
+          resent as is.
+        - `server_error`: an unexpected error while submitting this item. It
+          may or may not have been sent: check `GET /messages` (e.g. by
+          `client_ref`) before resending it.
+
+        The response is `200` whenever the request passes the structural
+        checks, even if every item failed. Retrying the whole request with the
+        same `Idempotency-Key` replays these results; to resend only the
+        failed items, fix them and send them in a new request with a new key.
+
+        Counts against the sends rate-limit bucket (120 requests per minute
+        by default, shared with `POST /messages`), however many items the
+        request holds.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendBulkRequest'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '200':
+          description: |
+            Per-item results, one per item in request order. Returned whenever
+            the request passes the structural checks, even when some or all
+            items failed: check `status` on every entry.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [results]
+                    properties:
+                      results:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/BulkItemResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '402':
+          $ref: '#/components/responses/BulkInsufficientBalance'
+        '409':
+          $ref: '#/components/responses/IdempotencyKeyInProgress'
+        '422':
+          $ref: '#/components/responses/BulkUnprocessableEntity'
+
+  /messages/{id}:
+    get:
+      tags: [Messages]
+      operationId: getMessage
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl https://api.notify.lk/v2/messages/msg_01JDQ3X7KB3M8T4ZP6R0N5EWAC \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+      security:
+        - bearerAuth: ['messages:read']
+      summary: Get one message
+      parameters:
+        - $ref: '#/components/parameters/MessageId'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '200':
+          description: The message.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Message'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /campaigns:
+    get:
+      tags: [Campaigns]
+      operationId: listCampaigns
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl "https://api.notify.lk/v2/campaigns?status=scheduled" \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+      security:
+        - bearerAuth: ['messages:read']
+      summary: List campaigns
+      description: |
+        Counts against its own rate-limit bucket (30 requests per minute by
+        default), because each campaign carries delivery counts. To follow a
+        single campaign, poll `GET /campaigns/{id}` instead, which uses the
+        ordinary budget.
+      parameters:
+        - $ref: '#/components/parameters/ChannelFilter'
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [scheduled, processing, queued, sent, failed, cancelled]
+        - name: client_ref
+          in: query
+          schema:
+            type: string
+            maxLength: 64
+        - $ref: '#/components/parameters/FromDate'
+        - $ref: '#/components/parameters/ToDate'
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '200':
+          description: Campaigns, newest first.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta, links]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Campaign'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+                  links:
+                    $ref: '#/components/schemas/CursorLinks'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /campaigns/{id}:
+    get:
+      tags: [Campaigns]
+      operationId: getCampaign
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl https://api.notify.lk/v2/campaigns/cmp_01JDQ3X7K9V2M8T4ZP6R0N5EWA \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+      security:
+        - bearerAuth: ['messages:read']
+      summary: Get one campaign with aggregate counts
+      parameters:
+        - $ref: '#/components/parameters/CampaignId'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '200':
+          description: The campaign.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Campaign'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /campaigns/{id}/cancel:
+    post:
+      tags: [Campaigns]
+      operationId: cancelCampaign
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl -X POST https://api.notify.lk/v2/campaigns/cmp_01JDQ3X7K9V2M8T4ZP6R0N5EWA/cancel \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+      security:
+        - bearerAuth: ['messages:send']
+      summary: Cancel a scheduled campaign
+      description: |
+        Cancels a campaign that is still waiting for its `schedule_at`. Its
+        messages are never created or sent. Scheduled campaigns are billed
+        only when they fire, so a cancelled campaign is never billed and
+        nothing needs to be refunded.
+
+        Only a campaign with status `scheduled` can be cancelled. Any other
+        campaign (one sent immediately, or a scheduled one that is being
+        processed, has been sent, failed or was already cancelled) gets `409
+        campaign_not_cancellable`, with its current status in
+        `details.status`. A campaign that has started is `processing` from
+        that moment, even if its `scheduled_at` has not quite been reached. A
+        cancel that races the schedule firing either stops the campaign or
+        gets `409`: never both.
+      parameters:
+        - $ref: '#/components/parameters/CampaignId'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '200':
+          description: The campaign, now `cancelled`.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Campaign'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/CampaignNotCancellable'
+
+  /account:
+    get:
+      tags: [Account]
+      operationId: getAccount
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl https://api.notify.lk/v2/account \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+      summary: Get the account and its balance
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '200':
+          description: The account.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Account'
+
+  /contacts:
+    get:
+      tags: [Contacts]
+      operationId: listContacts
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl "https://api.notify.lk/v2/contacts?per_page=50" \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+      security:
+        - bearerAuth: ['contacts:read']
+        - bearerAuth: ['contacts:write']
+      summary: List contacts
+      parameters:
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '200':
+          description: Contacts, newest first.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta, links]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Contact'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+                  links:
+                    $ref: '#/components/schemas/CursorLinks'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+    post:
+      tags: [Contacts]
+      operationId: createContact
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl -X POST https://api.notify.lk/v2/contacts \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d '{
+                "phone_number": "+94771234567",
+                "first_name": "Nimal",
+                "last_name": "Perera",
+                "email": "nimal@example.com",
+                "group_id": "grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ"
+              }'
+      security:
+        - bearerAuth: ['contacts:write']
+      summary: Create (or upsert) a contact
+      description: |
+        Contacts are unique per phone number. A new number creates a contact
+        (response `201`). Posting a number that is already known updates that
+        contact and returns `200`, including when the contact was soft-deleted
+        (it is restored) or stored by an earlier send with
+        `save_contacts: false` (it is added to the address book).
+
+        Updating an existing contact only changes the fields you send; fields
+        you leave out keep their stored values. Send `first_name`,
+        `last_name`, `email` or `address` as `null` to clear it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContactCreateRequest'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '201':
+          description: Contact created.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+            Location:
+              required: true
+              description: Absolute URL of the new contact, e.g. `https://api.notify.lk/v2/contacts/ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ`.
+              schema:
+                type: string
+                format: uri
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactEnvelope'
+        '200':
+          description: Existing, restored or unhidden contact updated (number already known).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactEnvelope'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /contacts/{id}:
+    get:
+      tags: [Contacts]
+      operationId: getContact
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl https://api.notify.lk/v2/contacts/ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+      security:
+        - bearerAuth: ['contacts:read']
+        - bearerAuth: ['contacts:write']
+      summary: Get one contact
+      parameters:
+        - $ref: '#/components/parameters/ContactId'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '200':
+          description: The contact.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Contacts]
+      operationId: updateContact
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl -X PUT https://api.notify.lk/v2/contacts/ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d '{
+                "first_name": "Nimal",
+                "last_name": "Perera",
+                "email": "nimal@example.com",
+                "address": "12 Galle Road, Colombo 03"
+              }'
+      security:
+        - bearerAuth: ['contacts:write']
+      summary: Replace a contact
+      description: |
+        Full replace: `first_name`, `last_name`, `email` and `address` are all
+        set from the request, and any of them you leave out are cleared
+        (set to `null`). Use `PATCH` to change only some fields.
+
+        Two fields are exceptions to the full replace:
+
+        - `phone_number` is optional. When omitted the number is kept (it is
+          never cleared); when provided it must not collide with another
+          contact, including a deleted contact or a send recipient stored
+          outside the address book. To bring such a number back, create a
+          contact with it (`POST /contacts`) instead.
+        - `group_id` only adds the contact to that group. Its existing groups
+          are kept, and omitting `group_id` does not remove any group.
+      parameters:
+        - $ref: '#/components/parameters/ContactId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContactRequest'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '200':
+          description: The updated contact.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+    patch:
+      tags: [Contacts]
+      operationId: patchContact
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl -X PATCH https://api.notify.lk/v2/contacts/ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d '{
+                "email": "nimal.perera@example.com"
+              }'
+      security:
+        - bearerAuth: ['contacts:write']
+      summary: Partially update a contact
+      description: |
+        Partial update: only the fields you send change; fields you leave out
+        keep their stored values. Send `first_name`, `last_name`, `email` or
+        `address` as `null` to clear it.
+
+        `phone_number`, when provided, must not collide with another contact
+        (including a deleted contact or a send recipient stored outside the
+        address book); it cannot be cleared. `group_id` adds the contact to
+        that group; its existing groups are kept, and it never removes the
+        contact from a group.
+      parameters:
+        - $ref: '#/components/parameters/ContactId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContactRequest'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '200':
+          description: The updated contact.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+    delete:
+      tags: [Contacts]
+      operationId: deleteContact
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl -X DELETE https://api.notify.lk/v2/contacts/ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+      security:
+        - bearerAuth: ['contacts:write']
+      summary: Delete a contact
+      parameters:
+        - $ref: '#/components/parameters/ContactId'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '204':
+          description: Contact deleted.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /groups:
+    get:
+      tags: [Groups]
+      operationId: listGroups
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl "https://api.notify.lk/v2/groups?per_page=50" \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+      security:
+        - bearerAuth: ['contacts:read']
+        - bearerAuth: ['contacts:write']
+      summary: List groups
+      parameters:
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '200':
+          description: Groups, newest first.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta, links]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Group'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+                  links:
+                    $ref: '#/components/schemas/CursorLinks'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+    post:
+      tags: [Groups]
+      operationId: createGroup
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl -X POST https://api.notify.lk/v2/groups \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d '{
+                "name": "Customers"
+              }'
+      security:
+        - bearerAuth: ['contacts:write']
+      summary: Create a group
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupRequest'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '201':
+          description: Group created.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+            Location:
+              required: true
+              description: Absolute URL of the new group, e.g. `https://api.notify.lk/v2/groups/grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ`.
+              schema:
+                type: string
+                format: uri
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupEnvelope'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /groups/{id}:
+    get:
+      tags: [Groups]
+      operationId: getGroup
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl https://api.notify.lk/v2/groups/grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+      security:
+        - bearerAuth: ['contacts:read']
+        - bearerAuth: ['contacts:write']
+      summary: Get one group
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '200':
+          description: The group.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Groups]
+      operationId: updateGroup
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl -X PUT https://api.notify.lk/v2/groups/grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d '{
+                "name": "VIP customers"
+              }'
+      security:
+        - bearerAuth: ['contacts:write']
+      summary: Rename a group
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupRequest'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '200':
+          description: The updated group.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+    patch:
+      tags: [Groups]
+      operationId: patchGroup
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl -X PATCH https://api.notify.lk/v2/groups/grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d '{
+                "name": "VIP customers"
+              }'
+      security:
+        - bearerAuth: ['contacts:write']
+      summary: Rename a group (same as PUT)
+      description: |
+        Behaves exactly like `PUT /groups/{id}`: a group has only `name`, so
+        `name` is required here too.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupRequest'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '200':
+          description: The updated group.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+    delete:
+      tags: [Groups]
+      operationId: deleteGroup
+      x-codeSamples:
+        - lang: Shell
+          label: curl
+          source: |
+            curl -X DELETE https://api.notify.lk/v2/groups/grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ \
+              -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+      security:
+        - bearerAuth: ['contacts:write']
+      summary: Delete a group (contacts are kept)
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+        '204':
+          description: Group deleted; its contacts remain.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+webhooks:
+  events:
+    post:
+      tags: [Webhooks]
+      operationId: receiveWebhookEvents
+      security: []
+      summary: Events, POSTed to your webhook URL
+      description: |
+        We send this request to the URL registered under Settings →
+        Webhooks, with a batch of 1 to 100 events of the types you
+        subscribed to. See "Webhooks" for the event types, delivery and
+        retries, and how to verify the signature before trusting the body.
+
+        Answer with any `2xx` within 10 seconds to acknowledge every event in
+        the request. Deduplicate on `events[].id`, not on `webhook-id`.
+      parameters:
+        - name: webhook-id
+          in: header
+          required: true
+          description: |
+            Unique per request. It identifies the request, not an event:
+            deduplicate on `events[].id`. A retry is a new request with a new
+            `webhook-id`. An opaque string; do not parse it.
+          schema:
+            type: string
+            example: wh_01JDQ3X7KJ8M2N5P6R0T4VWXYZ
+        - name: webhook-timestamp
+          in: header
+          required: true
+          description: When the request was signed, in Unix seconds. Reject requests more than 5 minutes away from your clock.
+          schema:
+            type: string
+            pattern: '^\d+$'
+            example: '1796465730'
+        - name: webhook-signature
+          in: header
+          required: true
+          description: |
+            `v1,` followed by the base64 HMAC-SHA256 of
+            `{webhook-id}.{webhook-timestamp}.{raw body}`, keyed with the
+            decoded bytes of your `whsec_` secret. We send exactly one
+            `v1,<signature>` today. As in Standard Webhooks, split the header
+            on spaces and check each entry, accepting the request if any `v1`
+            one matches, so that your code keeps working if we later send
+            several signatures during a secret rotation. See "Verifying a
+            request".
+          schema:
+            type: string
+            example: v1,K5oZfzN95Z9UVu1EsfQmfVNQhnkZ2pj9o9NDN/H/pI4=
+        - name: User-Agent
+          in: header
+          required: true
+          schema:
+            type: string
+            enum: [Notify.lk-Webhooks/1.0]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookPayload'
+            examples:
+              messageDelivered:
+                summary: A delivery report
+                value:
+                  events:
+                    - id: evt_01JDQ3X7KE8M2N5P6R0T4VWXYZ
+                      type: message.delivered
+                      created_at: '2026-07-10T09:30:12Z'
+                      data:
+                        id: msg_01JDQ3X7KB3M8T4ZP6R0N5EWAC
+                        campaign_id: cmp_01JDQ3X7K9V2M8T4ZP6R0N5EWA
+                        channel: sms
+                        to: '+94771234567'
+                        from: MyBrand
+                        body: Hello!
+                        unicode: false
+                        segments: 1
+                        status: delivered
+                        error: null
+                        client_ref: order-1234
+                        created_at: '2026-07-10T09:30:00Z'
+                        sent_at: '2026-07-10T09:30:01Z'
+                        delivered_at: '2026-07-10T09:30:09Z'
+              messageFailed:
+                summary: A message the operator did not accept
+                value:
+                  events:
+                    - id: evt_01JDQ3X7KF8M2N5P6R0T4VWXYZ
+                      type: message.failed
+                      created_at: '2026-07-10T09:30:02Z'
+                      data:
+                        id: msg_01JDQ3X7KC3M8T4ZP6R0N5EWAD
+                        campaign_id: cmp_01JDQ3X7K9V2M8T4ZP6R0N5EWA
+                        channel: sms
+                        to: '+94712345678'
+                        from: MyBrand
+                        body: Hello!
+                        unicode: false
+                        segments: 1
+                        status: failed
+                        error:
+                          stage: submission
+                          code: invalid_destination
+                          message: The operator rejected the destination number as invalid.
+                          provider_code: ESME_RINVDSTADR
+                        client_ref: order-1234
+                        created_at: '2026-07-10T09:30:00Z'
+                        sent_at: null
+                        delivered_at: null
+              balanceLow:
+                summary: Low balance
+                value:
+                  events:
+                    - id: evt_01JDQ3X7KG8M2N5P6R0T4VWXYZ
+                      type: balance.low
+                      created_at: '2026-07-10T09:31:00Z'
+                      data:
+                        balance:
+                          amount: '24.50'
+                          unit: credit
+                        threshold: fixed
+              test:
+                summary: A test event
+                value:
+                  events:
+                    - id: evt_01JDQ3X7KH8M2N5P6R0T4VWXYZ
+                      type: webhook.test
+                      created_at: '2026-07-10T09:32:00Z'
+                      data: {}
+      responses:
+        '2XX':
+          description: |
+            Every event in the request is delivered. The response body is
+            ignored.
+        default:
+          description: |
+            Any other status, a redirect, a timeout (10 seconds) or a
+            connection error. The events are sent again later; see
+            "Webhooks" for the retry schedule.
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        API tokens are created in the dashboard under Settings → API Keys →
+        "API v2 Access Tokens". Each token is shown once at creation and can
+        be revoked individually. Tokens currently look like `nlk_...`. Treat
+        the whole token as an opaque string: send it unchanged as the bearer
+        token, and don't parse it or rely on its format or length, which may
+        change.
+
+        **Scopes.** A token has full access unless it is created with limited
+        scopes. Each operation lists the scopes that allow it:
+
+        | Scope | Grants |
+        | --- | --- |
+        | `messages:send` | `POST /messages`, `POST /messages/bulk`, `POST /campaigns/{id}/cancel` |
+        | `messages:read` | `GET /messages`, `GET /messages/{id}`, `GET /campaigns`, `GET /campaigns/{id}` |
+        | `contacts:read` | `GET` on `/contacts` and `/groups` |
+        | `contacts:write` | Everything `contacts:read` grants, plus `POST`, `PUT`, `PATCH` and `DELETE` on `/contacts` and `/groups` |
+
+        `GET /account` works with any token. `contacts:write` includes
+        `contacts:read`. `messages:send` does not include `messages:read`, so
+        a token that sends and then polls delivery status needs both.
+        `messages:send` covers the `sms` channel; channels added later may
+        need an additional scope. A
+        request the token's scopes don't cover gets `403 insufficient_scope`;
+        `details.required_scopes` lists the scopes that would allow it (any
+        one of them is enough).
+
+        **Expiry.** A token can be created with an expiry (30 days, 90 days
+        or 1 year) or without one. An expired token gets `401
+        unauthenticated`, the same as a revoked one.
+
+  headers:
+    XRequestId:
+      description: Identifier of the request, for reconciliation and support. Sent on every response, errors included, and equal to `error.request_id` in an error body. An opaque string (currently a UUID); do not parse it. A replayed idempotent response carries the id of the original request.
+      required: true
+      schema:
+        type: string
+        example: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+    CampaignLocation:
+      description: Absolute URL of the campaign the send created, e.g. `https://api.notify.lk/v2/campaigns/cmp_01JDQ3X7K9V2M8T4ZP6R0N5EWA`. Poll it for progress.
+      required: true
+      schema:
+        type: string
+        format: uri
+    XRateLimitLimit:
+      description: Requests per minute allowed in the rate-limit bucket this request counted against (see "Rate limiting").
+      required: true
+      schema:
+        type: integer
+        example: 120
+    XRateLimitRemaining:
+      description: Requests left in that bucket in the current minute.
+      required: true
+      schema:
+        type: integer
+        example: 119
+    IdempotentReplayed:
+      description: Present (`true`) when the response is a replay of an earlier request with the same `Idempotency-Key`.
+      schema:
+        type: string
+        enum: ['true']
+
+  parameters:
+    CampaignId:
+      name: id
+      in: path
+      required: true
+      description: The campaign's `id`, as returned (`cmp_` and 26 characters). Any other value, including another resource's id, gets `404 not_found`.
+      schema:
+        $ref: '#/components/schemas/CampaignId'
+    MessageId:
+      name: id
+      in: path
+      required: true
+      description: The message's `id`, as returned (`msg_` and 26 characters). Any other value, including another resource's id, gets `404 not_found`.
+      schema:
+        $ref: '#/components/schemas/MessageId'
+    ContactId:
+      name: id
+      in: path
+      required: true
+      description: The contact's `id`, as returned (`ct_` and 26 characters). Any other value, including another resource's id, gets `404 not_found`.
+      schema:
+        $ref: '#/components/schemas/ContactId'
+    GroupId:
+      name: id
+      in: path
+      required: true
+      description: The group's `id`, as returned (`grp_` and 26 characters). Any other value, including another resource's id, gets `404 not_found`.
+      schema:
+        $ref: '#/components/schemas/GroupId'
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        A unique key for this send (e.g. a UUID). Retries with the same key
+        and payload return the original response instead of sending and
+        billing again. Keys are scoped to your account and kept for 24 hours.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+    ChannelFilter:
+      name: channel
+      in: query
+      description: |
+        Only this channel. Without it, every channel is listed; see
+        "Channels". An unknown channel is rejected with `422`.
+      schema:
+        $ref: '#/components/schemas/Channel'
+    PerPage:
+      name: per_page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 50
+    FromDate:
+      name: from_date
+      in: query
+      description: |
+        Include records created at or after this point. Accepts either:
+
+        - a date, `YYYY-MM-DD`, meaning the start of that day in UTC; or
+        - a date-time, `YYYY-MM-DDTHH:MM:SS[.fff|.ffffff]` followed by `Z` or
+          `±HH:MM` (e.g. `2026-07-10T15:00:00+05:30` or
+          `2026-07-10T09:30:00.000Z`), used as the exact boundary.
+
+        Anything else (e.g. `+0530` offsets, a missing offset, or relative
+        values like `tomorrow`) is rejected with `422`.
+      schema:
+        type: string
+        examples: ['2026-07-10', '2026-07-10T15:00:00+05:30', '2026-07-10T09:30:00.000Z']
+    ToDate:
+      name: to_date
+      in: query
+      description: |
+        Include records created at or before this point. Accepts either:
+
+        - a date, `YYYY-MM-DD`, which includes the whole of that day in UTC
+          (up to 23:59:59); or
+        - a date-time, `YYYY-MM-DDTHH:MM:SS[.fff|.ffffff]` followed by `Z` or
+          `±HH:MM` (e.g. `2026-07-10T15:00:00+05:30` or
+          `2026-07-10T09:30:00.000Z`), used as the exact boundary.
+
+        Anything else (e.g. `+0530` offsets, a missing offset, or relative
+        values like `tomorrow`) is rejected with `422`. Must not be before
+        `from_date`, otherwise `422`.
+      schema:
+        type: string
+        examples: ['2026-07-10', '2026-07-10T15:00:00+05:30', '2026-07-10T09:30:00.000Z']
+    Cursor:
+      name: cursor
+      in: query
+      description: |
+        Opaque pagination cursor from `meta.next_cursor` / `meta.prev_cursor`
+        (also inside `links.next`). Pass it back unchanged on the same list.
+        A cursor that is altered, truncated or was not issued by this API is
+        rejected with `422 validation_failed` on `cursor`; start again from
+        the first page.
+      schema:
+        type: string
+
+  responses:
+    BadRequest:
+      description: |
+        `invalid_json`: the request has a JSON `Content-Type` and a body that
+        cannot be parsed. It is rejected before validation, and before an
+        `Idempotency-Key` is claimed. On the send endpoints, also
+        `invalid_idempotency_key`: the Idempotency-Key header is empty or
+        longer than 255 characters.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/XRateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/XRateLimitRemaining'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          examples:
+            invalidJson:
+              value:
+                error:
+                  code: invalid_json
+                  message: The request body is not valid JSON.
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
+            invalidIdempotencyKey:
+              value:
+                error:
+                  code: invalid_idempotency_key
+                  message: The Idempotency-Key header must be a non-empty string of at most 255 characters.
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
+    Forbidden:
+      description: |
+        `account_inactive`: the account behind the token is inactive.
+        `api_access_not_enabled`: API v2 is not enabled for the account
+        behind the token yet.
+        `insufficient_scope`: the token has none of the scopes in
+        `details.required_scopes`; any one of them would allow the request.
+        `forbidden`: the token may not perform this action.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/XRateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/XRateLimitRemaining'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          examples:
+            accountInactive:
+              value:
+                error:
+                  code: account_inactive
+                  message: This account is inactive. Please contact support.
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
+            apiAccessNotEnabled:
+              value:
+                error:
+                  code: api_access_not_enabled
+                  message: API v2 access is not enabled for this account. Please contact support.
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
+            insufficientScope:
+              value:
+                error:
+                  code: insufficient_scope
+                  message: 'This API token does not have the scope required for this request: messages:send.'
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
+                  details:
+                    required_scopes: ['messages:send']
+            forbidden:
+              value:
+                error:
+                  code: forbidden
+                  message: You are not allowed to perform this action.
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
+    PayloadTooLarge:
+      description: The request body is larger than the server accepts.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: payload_too_large
+              message: The request body is too large.
+              request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+              doc_url: https://developer.notify.lk/v2/
+    TooManyRequests:
+      description: |
+        A rate limit was exceeded: the account's limit for this operation's
+        bucket, or a limit on failed authentication (see Rate limiting).
+        Wait for `Retry-After` seconds before retrying.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        Retry-After:
+          description: Seconds to wait before retrying.
+          required: true
+          schema:
+            type: integer
+        X-RateLimit-Limit:
+          description: Requests per minute allowed in this operation's bucket. Not sent when the failed-authentication limit applies.
+          schema:
+            type: integer
+        X-RateLimit-Remaining:
+          description: Requests left in this operation's bucket. Not sent when the failed-authentication limit applies.
+          schema:
+            type: integer
+        X-RateLimit-Reset:
+          description: Unix timestamp (seconds) at which the bucket allows requests again. Not sent when the failed-authentication limit applies.
+          schema:
+            type: integer
+            example: 1783675860
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: rate_limited
+              message: Too many requests. Please slow down and retry.
+              request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+              doc_url: https://developer.notify.lk/v2/
+    ServerError:
+      description: An unexpected error. The request may or may not have taken effect; quote the `X-Request-Id` to support.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        X-RateLimit-Limit:
+          description: Requests per minute allowed in the rate-limit bucket this request counted against. Sent when the error happened after the token authenticated.
+          schema:
+            type: integer
+        X-RateLimit-Remaining:
+          description: Requests left in that bucket in the current minute. Sent when the error happened after the token authenticated.
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: server_error
+              message: An unexpected error occurred. Please try again or contact support.
+              request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+              doc_url: https://developer.notify.lk/v2/
+    BulkUnprocessableEntity:
+      description: |
+        The structure of the bulk request is invalid, so nothing was sent:
+        `messages` is missing, not a list, empty or too long; an item is not
+        an object; the total recipient count is over the cap; or a top-level
+        field is invalid. Also `idempotency_key_reused`. Problems inside one
+        item are reported on that item in a `200` response instead.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/XRateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/XRateLimitRemaining'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          examples:
+            notAnObject:
+              value:
+                error:
+                  code: validation_failed
+                  message: The messages.1 item must be an object.
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
+                  fields:
+                    messages.1:
+                      - The messages.1 item must be an object.
+            tooManyRecipients:
+              value:
+                error:
+                  code: validation_failed
+                  message: The total recipient count across all messages must not exceed 1000 per request. Please split into multiple requests.
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
+                  fields:
+                    messages:
+                      - The total recipient count across all messages must not exceed 1000 per request. Please split into multiple requests.
+    IdempotencyKeyInProgress:
+      description: An earlier request with the same Idempotency-Key is still being processed (`idempotency_key_in_progress`), or was interrupted after it started and its response was lost (`idempotency_key_interrupted`).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/XRateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/XRateLimitRemaining'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          examples:
+            inProgress:
+              summary: The earlier request is still running
+              value:
+                error:
+                  code: idempotency_key_in_progress
+                  message: A request with this Idempotency-Key is still being processed. Retry once it has completed.
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
+            interrupted:
+              summary: The earlier request was interrupted after creating a campaign
+              value:
+                error:
+                  code: idempotency_key_interrupted
+                  message: 'The original request with this Idempotency-Key was interrupted after it started, and its response was lost. It created the campaigns listed in details.campaign_ids: check them and send anything missing with a new Idempotency-Key.'
+                  details:
+                    campaign_ids: ['cmp_01JDQ3X7K9V2M8T4ZP6R0N5EWA']
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
+    CampaignNotCancellable:
+      description: The campaign is not a scheduled campaign that is still waiting, so it cannot be cancelled.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/XRateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/XRateLimitRemaining'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: campaign_not_cancellable
+              message: Only a scheduled campaign that has not started can be cancelled. This campaign is processing.
+              request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+              doc_url: https://developer.notify.lk/v2/
+              details:
+                status: processing
+    Unauthorized:
+      description: Missing, invalid, expired or revoked API token.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: unauthenticated
+              message: 'A valid API token is required. Send it as: Authorization: Bearer <token>.'
+              request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+              doc_url: https://developer.notify.lk/v2/
+    InsufficientBalance:
+      description: |
+        The account balance cannot cover this request. `details.required`
+        is what the request would cost and `details.available` the balance
+        it was checked against, both amounts (see "Amounts").
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/XRateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/XRateLimitRemaining'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: insufficient_balance
+              message: The account balance is not enough to submit this request. Please top up and try again.
+              details:
+                required: {amount: '3.00', unit: credit}
+                available: {amount: '1.00', unit: credit}
+              request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+              doc_url: https://developer.notify.lk/v2/
+    BulkInsufficientBalance:
+      description: |
+        The items that pass their own checks cost more, together, than the
+        account's balance. This is an estimate made before any item is
+        submitted, so nothing was sent or billed. `details.required` is the
+        estimate and `details.available` the balance, both amounts (see
+        "Amounts").
+
+        The balance is checked again as each item is billed. If it runs out
+        part-way through (for example because another request spent it), the
+        request still returns `200`: the items billed before that point are
+        sent, and each item that could no longer be paid for is reported
+        with `status: failed` and `error.code` `insufficient_balance`.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/XRateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/XRateLimitRemaining'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: insufficient_balance
+              message: The account balance is not enough to submit this request. Please top up and try again.
+              details:
+                required: {amount: '3.00', unit: credit}
+                available: {amount: '1.00', unit: credit}
+              request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+              doc_url: https://developer.notify.lk/v2/
+    NotFound:
+      description: The resource does not exist (or belongs to another account), the id in the path is malformed, or the path is unknown.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        X-RateLimit-Limit:
+          description: Requests per minute allowed in the rate-limit bucket this request counted against. Not sent for an unknown path, or for a known path with a malformed id (e.g. `/messages/anything`), since both are answered before the token is checked.
+          schema:
+            type: integer
+        X-RateLimit-Remaining:
+          description: Requests left in that bucket in the current minute. Not sent for an unknown path or a malformed id.
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: not_found
+              message: The requested resource was not found.
+              request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+              doc_url: https://developer.notify.lk/v2/
+    MethodNotAllowed:
+      description: |
+        The path exists, but not for this HTTP method. Not listed on the
+        operations: any path in this reference returns it for a method it
+        does not list. `HEAD` is the exception: wherever `GET` exists, `HEAD`
+        is answered like `GET`, without a body. `Allow` lists the methods the
+        path supports.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        Allow:
+          description: The methods the path supports, e.g. `GET, HEAD`.
+          required: true
+          schema:
+            type: string
+            example: GET, HEAD
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: method_not_allowed
+              message: 'This HTTP method is not supported for this endpoint. Supported methods: GET, HEAD.'
+              request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+              doc_url: https://developer.notify.lk/v2/
+    UnprocessableEntity:
+      description: |
+        Validation failed, or a business rule rejected the request. `code` is
+        one of `validation_failed` (see `fields`), `unsupported_destination`
+        (see `details.supported_countries`), `invalid_sender_id`,
+        `no_valid_recipients`, or `idempotency_key_reused` (the
+        `Idempotency-Key` was already used for a different request).
+
+        The body length is checked as each recipient will receive it:
+        `[fname]` / `[lname]` are filled in from the recipient's contact
+        (including a restored one, or one kept out of the address book), so a
+        body that fits as typed is rejected if a long name pushes it over the
+        limit.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/XRateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/XRateLimitRemaining'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          examples:
+            validation:
+              value:
+                error:
+                  code: validation_failed
+                  message: The to.0 field must be a valid phone number in E.164 format (e.g. +94771234567).
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
+                  fields:
+                    to.0:
+                      - The to.0 field must be a valid phone number in E.164 format (e.g. +94771234567).
+            unsupportedDestination:
+              value:
+                error:
+                  code: unsupported_destination
+                  message: Destination country US is not yet supported.
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
+                  details:
+                    supported_countries: [LK]
+            invalidSenderId:
+              value:
+                error:
+                  code: invalid_sender_id
+                  message: The sender ID 'MyBrand' is not an active sender ID under your account.
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
+
+  schemas:
+    CampaignId:
+      type: string
+      description: A campaign id. Opaque; compare it as a whole string.
+      pattern: '^cmp_[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$'
+      examples: ['cmp_01JDQ3X7K9V2M8T4ZP6R0N5EWA']
+
+    MessageId:
+      type: string
+      description: A message id. Opaque; compare it as a whole string.
+      pattern: '^msg_[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$'
+      examples: ['msg_01JDQ3X7KB3M8T4ZP6R0N5EWAC']
+
+    ContactId:
+      type: string
+      description: A contact id. Opaque; compare it as a whole string.
+      pattern: '^ct_[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$'
+      examples: ['ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ']
+
+    GroupId:
+      type: string
+      description: A group id. Opaque; compare it as a whole string.
+      pattern: '^grp_[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$'
+      examples: ['grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ']
+
+    EventId:
+      type: string
+      description: A webhook event id. The same for every delivery of the event; deduplicate on it. Opaque; compare it as a whole string.
+      pattern: '^evt_[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$'
+      examples: ['evt_01JDQ3X7KE8M2N5P6R0T4VWXYZ']
+
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id, doc_url]
+          properties:
+            code:
+              type: string
+              description: Machine-readable error code. See "Errors" for the status each code comes with. New codes may be added; handle an unknown code by its HTTP status.
+              enum:
+                - bad_request
+                - invalid_json
+                - invalid_idempotency_key
+                - unauthenticated
+                - insufficient_balance
+                - account_inactive
+                - api_access_not_enabled
+                - insufficient_scope
+                - forbidden
+                - not_found
+                - method_not_allowed
+                - idempotency_key_in_progress
+                - idempotency_key_interrupted
+                - campaign_not_cancellable
+                - conflict
+                - payload_too_large
+                - unsupported_media_type
+                - validation_failed
+                - unsupported_destination
+                - invalid_sender_id
+                - no_valid_recipients
+                - idempotency_key_reused
+                - rate_limited
+                - http_error
+                - server_error
+                - service_unavailable
+            message:
+              type: string
+            fields:
+              type: object
+              description: Per-field validation messages (only for validation_failed).
+              additionalProperties:
+                type: array
+                items:
+                  type: string
+            details:
+              type: object
+              description: Machine-readable extras for specific codes.
+            request_id:
+              type: string
+              description: The request's id, the same value as the `X-Request-Id` header. Quote it to support.
+              example: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+            doc_url:
+              type: string
+              format: uri
+              description: Link to the API reference, where the "Errors" section lists every code.
+              example: https://developer.notify.lk/v2/
+
+    CursorMeta:
+      type: object
+      required: [per_page, next_cursor, prev_cursor, has_more]
+      properties:
+        per_page:
+          type: integer
+        next_cursor:
+          type: [string, 'null']
+        prev_cursor:
+          type: [string, 'null']
+        has_more:
+          type: boolean
+          description: Whether another page follows this one (`next_cursor` is not null).
+
+    CursorLinks:
+      type: object
+      required: [next]
+      properties:
+        next:
+          type: [string, 'null']
+          format: uri
+          description: Absolute URL of the next page, with the same query parameters and the next cursor. `null` on the last page.
+          example: https://api.notify.lk/v2/messages?status=delivered&per_page=50&cursor=eyJpdiI6IkxQcE1EYUlCTVVqVTFpT2FJZ1pHZ0EiLCJ2YWx1ZSI6IkV6dDhYc0lxNHlFTWt1
+
+    SendMessageRequest:
+      type: object
+      required: [from, to, body]
+      properties:
+        channel:
+          $ref: '#/components/schemas/ChannelInput'
+        from:
+          type: string
+          minLength: 3
+          maxLength: 11
+          description: An approved sender ID on your account. Case-sensitive.
+        to:
+          description: One E.164 number, or a list of 1 to 1000 of them.
+          oneOf:
+            - $ref: '#/components/schemas/Recipient'
+            - type: array
+              minItems: 1
+              maxItems: 1000
+              items:
+                $ref: '#/components/schemas/Recipient'
+        body:
+          $ref: '#/components/schemas/MessageBody'
+        unicode:
+          $ref: '#/components/schemas/UnicodeFlag'
+        save_contacts:
+          type: [boolean, 'null']
+          default: true
+          description: |
+            Add new recipients to your address book (default `true`; `null`
+            means the default). With `false`, new numbers are kept out of
+            contacts, groups and "send to all", and numbers already kept out
+            stay out. Deleted contacts are restored, outside the address book
+            with `false`. Sending never adds contacts to a group. See
+            "Address book".
+
+            `1` / `0` and `"1"` / `"0"` are accepted as `true` / `false`. Any
+            other value, including the strings `"true"` and `"false"`, is
+            rejected with `422 validation_failed`.
+        schedule_at:
+          type: [string, 'null']
+          format: date-time
+          description: |
+            When to send, as an ISO 8601 date-time with an explicit offset
+            (`+05:30` or `Z`), optionally with fractional seconds, e.g.
+            `2026-07-10T15:00:00+05:30`. Relative values such as `tomorrow`
+            and times without an offset are rejected. Must be in the future
+            and within the scheduling window (90 days ahead by default,
+            configurable on the server; see "Scheduled sends"). When set, the
+            response is 202 and messages are created (and billed) when the
+            schedule fires.
+          examples: ['2026-07-10T15:00:00+05:30', '2026-07-10T09:30:00Z']
+        client_ref:
+          type: [string, 'null']
+          maxLength: 64
+          description: Your own reference, echoed on the campaign and its messages and filterable in list endpoints.
+
+    SendBulkRequest:
+      type: object
+      required: [messages]
+      properties:
+        schedule_at:
+          type: [string, 'null']
+          format: date-time
+          description: |
+            Applies to every item in the batch. Same rules as
+            `SendMessageRequest.schedule_at`: ISO 8601 with an explicit
+            offset, in the future and within the scheduling window (90 days
+            ahead by default, configurable on the server). An invalid value
+            rejects the whole request with `422 validation_failed`.
+          examples: ['2026-07-10T15:00:00+05:30']
+        messages:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: Up to 100 items; at most 1000 recipients in total per request.
+          items:
+            type: object
+            required: [from, to, body]
+            properties:
+              channel:
+                $ref: '#/components/schemas/ChannelInput'
+              from:
+                type: string
+                minLength: 3
+                maxLength: 11
+              to:
+                description: One E.164 number, or a list of 1 to 1000 of them (at most 1000 across all items).
+                oneOf:
+                  - $ref: '#/components/schemas/Recipient'
+                  - type: array
+                    minItems: 1
+                    maxItems: 1000
+                    items:
+                      $ref: '#/components/schemas/Recipient'
+              body:
+                $ref: '#/components/schemas/MessageBody'
+              unicode:
+                $ref: '#/components/schemas/UnicodeFlag'
+              save_contacts:
+                type: [boolean, 'null']
+                default: true
+                description: |
+                  Same as `save_contacts` on `POST /messages` (including the
+                  accepted values), set per item like `unicode`. When the same
+                  number is in several items, it is saved to the address book
+                  if any of them has `save_contacts: true`, whatever the order.
+              client_ref:
+                type: [string, 'null']
+                maxLength: 64
+
+    Channel:
+      type: string
+      enum: [sms]
+      description: |
+        The channel a message is sent on. `sms` is the only channel today;
+        new channels may be added (see "Compatibility").
+
+    ChannelInput:
+      type: [string, 'null']
+      enum: [sms, null]
+      default: sms
+      description: |
+        The channel to send on (default `sms`; `null` means the default).
+        `sms` is the only channel today; any other value is rejected with
+        `422 validation_failed`. The other fields of this request are
+        described for `sms`.
+
+    Recipient:
+      type: string
+      maxLength: 16
+      description: An E.164 phone number, e.g. `+94771234567`.
+      examples: ['+94771234567']
+
+    MessageBody:
+      type: string
+      minLength: 1
+      maxLength: 1377
+      description: |
+        Message text. `[fname]` / `[lname]` are replaced per recipient from
+        your contacts. Segments, and the campaign's cost, are counted on the
+        resolved text.
+
+        Maximum length: 1,377 characters as GSM, or 603 with `unicode: true`.
+        For a promotional sender ID the limit is lower by that sender ID's
+        promotional padding; the `422` message states the limit that
+        applied. Length is counted in UTF-16 code units (an emoji counts as
+        two). As GSM, each of `{ } [ ] | \ ^ ~` counts as two characters. The
+        limit is checked on the text as typed and again once `[fname]` /
+        `[lname]` are filled in for each recipient.
+
+    UnicodeFlag:
+      type: [boolean, 'null']
+      default: false
+      description: |
+        SMS only. Send and bill the message as unicode (default `false`; `null` means
+        the default). The encoding is never inferred from the body or from
+        the names that `[fname]` / `[lname]` fill in. Set it to `true` for
+        Sinhala, Tamil or other non-GSM text: without it, the message is sent
+        and billed as GSM and may arrive garbled. With `true`, the unicode
+        segment rate and length limit apply.
+
+        `1` / `0` and `"1"` / `"0"` are accepted as `true` / `false`. Any
+        other value, including the strings `"true"` and `"false"`, is rejected
+        with `422 validation_failed`.
+
+    SendResult:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [campaign, messages]
+          properties:
+            campaign:
+              $ref: '#/components/schemas/Campaign'
+            messages:
+              type: array
+              description: Empty for scheduled sends.
+              items:
+                $ref: '#/components/schemas/MessageSummary'
+
+    BulkItemResult:
+      type: object
+      required: [index, status]
+      properties:
+        index:
+          type: integer
+          description: Position of the item in the request's messages array.
+        status:
+          type: string
+          enum: [accepted, failed]
+        campaign:
+          description: Present when status is accepted.
+          $ref: '#/components/schemas/Campaign'
+        messages:
+          type: array
+          description: Present when status is accepted. Empty for scheduled sends.
+          items:
+            $ref: '#/components/schemas/MessageSummary'
+        error:
+          type: object
+          description: Present when status is failed. A failed item was not sent or billed, except possibly for `server_error`.
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: |
+                - `validation_failed`: a field of the item is invalid, a
+                  recipient is not E.164, or the body is too long (also once
+                  personalised). See `fields`.
+                - `invalid_sender_id`: `from` is not an active sender ID on
+                  your account.
+                - `unsupported_destination`: a recipient's country is not yet
+                  supported. See `details.supported_countries`.
+                - `insufficient_balance`: the balance ran out before this item.
+                  See `details.required` and `details.available`.
+                - `no_valid_recipients`: none of the item's recipients could
+                  be used.
+                - `service_unavailable`: other sends from your account were
+                  in flight at the same moment; resend the item as is.
+                - `server_error`: unexpected error; check `GET /messages`
+                  before resending.
+              enum:
+                - validation_failed
+                - invalid_sender_id
+                - unsupported_destination
+                - insufficient_balance
+                - no_valid_recipients
+                - service_unavailable
+                - server_error
+            message:
+              type: string
+            fields:
+              type: object
+              description: Per-field messages for `validation_failed`, keyed by the field inside the item (e.g. `body`, `to.1`).
+              additionalProperties:
+                type: array
+                items:
+                  type: string
+            details:
+              type: object
+              description: Machine-readable extras, e.g. `supported_countries` for `unsupported_destination`.
+      example:
+        index: 1
+        status: failed
+        error:
+          code: invalid_sender_id
+          message: The sender ID 'MyBrand' is not an active sender ID under your account.
+
+    MessageSummary:
+      type: object
+      description: Compact per-recipient shape returned by send endpoints.
+      required: [id, channel, to, status, segments]
+      properties:
+        id:
+          $ref: '#/components/schemas/MessageId'
+        channel:
+          $ref: '#/components/schemas/Channel'
+        to:
+          type: string
+        status:
+          $ref: '#/components/schemas/MessageStatus'
+        segments:
+          $ref: '#/components/schemas/Segments'
+
+    Message:
+      type: object
+      required: [id, campaign_id, channel, to, from, body, unicode, segments, status, error, client_ref, created_at, sent_at, delivered_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/MessageId'
+        campaign_id:
+          $ref: '#/components/schemas/CampaignId'
+        channel:
+          $ref: '#/components/schemas/Channel'
+        to:
+          type: string
+          description: E.164 recipient number.
+        from:
+          type: string
+        body:
+          type: string
+          description: The resolved text sent to this recipient (shortcodes replaced).
+        unicode:
+          type: [boolean, 'null']
+          description: SMS only (`null` on other channels). Whether this message was sent as unicode. Always the request's `unicode` flag.
+        segments:
+          $ref: '#/components/schemas/Segments'
+        status:
+          $ref: '#/components/schemas/MessageStatus'
+        error:
+          oneOf:
+            - $ref: '#/components/schemas/MessageError'
+            - type: 'null'
+          description: Why the message was not delivered, when status is `failed` or `undelivered`; null otherwise.
+        client_ref:
+          type: [string, 'null']
+        created_at:
+          type: string
+          format: date-time
+          description: ISO 8601, UTC.
+          example: '2026-07-10T09:30:00Z'
+        sent_at:
+          type: [string, 'null']
+          format: date-time
+          description: ISO 8601, UTC.
+          example: '2026-07-10T09:30:00Z'
+        delivered_at:
+          type: [string, 'null']
+          format: date-time
+          description: ISO 8601, UTC.
+          example: '2026-07-10T09:30:00Z'
+
+    Segments:
+      type: [integer, 'null']
+      description: SMS only (`null` on other channels). The number of SMS segments the message was split into.
+
+    MessageStatus:
+      type: string
+      enum: [queued, sent, delivered, failed, undelivered]
+      description: See "Statuses". New statuses may be added; see "Compatibility".
+
+    MessageError:
+      type: object
+      required: [stage, code, message, provider_code]
+      properties:
+        stage:
+          type: string
+          enum: [submission, delivery]
+          description: |
+            Where the message failed. `submission`: the operator did not
+            accept it (status `failed`). `delivery`: the operator accepted it,
+            then reported that it could not deliver it (status
+            `undelivered`). It says where the message failed, not whose
+            fault it was: an invalid number fails at `submission` too.
+        code:
+          type: string
+          enum: [invalid_destination, sender_rejected, invalid_content, throttled, provider_error, provider_rejected, undeliverable, expired, unknown]
+          description: |
+            Why it failed. Build your handling on this field.
+
+            At `submission`:
+            - `invalid_destination`: the number is not valid on the operator's network.
+            - `sender_rejected`: the operator does not accept the sender ID for this number's network.
+            - `invalid_content`: the operator rejected the content or its encoding.
+            - `throttled`: the operator was busy; a later retry may succeed.
+            - `provider_error`: an error on the operator's side; a later retry may succeed.
+            - `provider_rejected`: the operator refused the message for another reason.
+
+            At `delivery`:
+            - `undeliverable`: the operator could not deliver it to the handset (for example, switched off or out of coverage until the message was dropped).
+            - `expired`: the handset could not be reached before the message expired.
+            - `provider_rejected`: the operator rejected it after accepting it.
+            - `unknown`: the operator reported it as not delivered without a reason we recognise.
+
+            New codes may be added; see "Compatibility". Treat an unknown code
+            like `provider_rejected`.
+          example: invalid_destination
+        message:
+          type: string
+          description: A human-readable explanation of `code`. The wording may change; do not parse it.
+          example: The operator rejected the destination number as invalid.
+        provider_code:
+          type: string
+          description: |
+            The raw status the provider reported, in upper case, for support
+            and debugging. For SMS: the operator's SMPP command status, always
+            with the `ESME_` prefix (`ESME_RINVDSTADR`), at `submission`, or
+            the delivery report state as the operator sent it (`UNDELIV`,
+            `EXPIRED`) at `delivery`. Its values depend on the channel and the
+            operator; do not build logic on it.
+          example: ESME_RINVDSTADR
+
+    Campaign:
+      type: object
+      required: [id, channel, status, failure_reason, from, body, unicode, client_ref, recipients, sent, delivered, failed, undelivered, scheduled_at, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/CampaignId'
+        channel:
+          $ref: '#/components/schemas/Channel'
+        status:
+          type: string
+          enum: [scheduled, processing, queued, sent, failed, cancelled]
+          description: |
+            `scheduled`: waiting for `scheduled_at`; can be cancelled.
+            `processing`: being prepared. `queued`: some messages are still
+            `queued`. `sent`: no message is `queued` any more; each was
+            accepted by the operator or `failed`.
+            `failed`: not sent, see `failure_reason`. `cancelled`: cancelled
+            before it was scheduled to send. New statuses may be added; see
+            "Compatibility".
+        failure_reason:
+          type: [string, 'null']
+          enum: [insufficient_balance, no_valid_recipients, sender_id_unavailable, unknown, null]
+          description: Why a `failed` campaign was not sent; null otherwise. New reasons may be added; see "Compatibility".
+        from:
+          type: string
+        body:
+          type: string
+        unicode:
+          type: [boolean, 'null']
+          description: SMS only (`null` on other channels). Whether the campaign is sent as unicode.
+        client_ref:
+          type: [string, 'null']
+        recipients:
+          type: integer
+          description: |
+            The campaign's messages once it has been processed. Before that,
+            while it is `scheduled` or `processing`, the recipients its
+            audience reaches now. A dashboard file campaign with no send time
+            reports 0 (and an `estimated_cost` of 0) until its build starts,
+            both while its owner has not confirmed the upload and once it is
+            confirmed but not started yet. Otherwise, the recipients named when it was
+            submitted, which is 0 for a `cancelled` or `failed` campaign sent
+            to groups, all contacts or a file.
+        sent:
+          type: integer
+          description: Messages the operator accepted, with status `sent`, `delivered` or `undelivered`.
+        delivered:
+          type: integer
+        failed:
+          type: integer
+          description: Messages with status `failed`, which the operator did not accept.
+        undelivered:
+          type: integer
+          description: Messages with status `undelivered`, which the operator accepted and then reported it could not deliver.
+        cost:
+          oneOf:
+            - $ref: '#/components/schemas/Money'
+            - type: 'null'
+          description: |
+            What the campaign was charged, in the credits of the time it was
+            billed. Absent until the campaign has been processed; `null` for a
+            processed campaign whose charge is not on record.
+        estimated_cost:
+          allOf:
+            - $ref: '#/components/schemas/Money'
+          description: Estimate for scheduled / processing campaigns. Absent once processed.
+        scheduled_at:
+          type: [string, 'null']
+          format: date-time
+          description: ISO 8601, UTC.
+          example: '2026-07-10T09:30:00Z'
+        created_at:
+          type: string
+          format: date-time
+          description: ISO 8601, UTC.
+          example: '2026-07-10T09:30:00Z'
+
+    Account:
+      type: object
+      required: [name, balance]
+      properties:
+        name:
+          type: string
+          description: The account's company name, or the account holder's full name when no company is set.
+          example: Acme Ltd
+        balance:
+          allOf:
+            - $ref: '#/components/schemas/Money'
+          description: The credits available to send with.
+
+    Money:
+      type: object
+      description: An amount; see "Amounts".
+      required: [amount, unit]
+      properties:
+        amount:
+          type: string
+          pattern: '^-?\d+(\.\d+)?$'
+          description: A decimal number as a string. Don't assume how many decimal places it has.
+          example: '1200.50'
+        unit:
+          type: string
+          enum: [credit]
+          description: What `amount` counts. New units may be added; see "Compatibility".
+
+    ContactRequest:
+      type: object
+      properties:
+        phone_number:
+          type: [string, 'null']
+          maxLength: 16
+          description: E.164, e.g. `+94771234567`. Required on `POST`; optional on `PUT` and `PATCH`, where omitting it or sending `null` keeps the number.
+          examples: ['+94771234567']
+        first_name:
+          type: [string, 'null']
+          maxLength: 45
+        last_name:
+          type: [string, 'null']
+          maxLength: 45
+        email:
+          type: [string, 'null']
+          format: email
+          maxLength: 255
+        address:
+          type: [string, 'null']
+          maxLength: 255
+        group_id:
+          type: [string, 'null']
+          pattern: '^grp_[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$'
+          description: |
+            Adds the contact to this group (existing groups are kept). The
+            group's `id` as returned (`grp_…`). Any other value, or a group
+            that is not on your account, is rejected with `422`.
+          examples: ['grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ']
+
+    ContactCreateRequest:
+      description: The body of `POST /contacts`. The same fields as `ContactRequest`, with `phone_number` required.
+      allOf:
+        - $ref: '#/components/schemas/ContactRequest'
+        - type: object
+          required: [phone_number]
+          properties:
+            phone_number:
+              type: string
+
+    Contact:
+      type: object
+      required: [id, phone_number, first_name, last_name, email, address, groups, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/ContactId'
+        phone_number:
+          type: string
+        first_name:
+          type: [string, 'null']
+        last_name:
+          type: [string, 'null']
+        email:
+          type: [string, 'null']
+        address:
+          type: [string, 'null']
+        groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/Group'
+        created_at:
+          type: string
+          format: date-time
+          description: ISO 8601, UTC.
+          example: '2026-07-10T09:30:00Z'
+
+    ContactEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Contact'
+
+    GroupRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 45
+          description: Leading and trailing whitespace is trimmed; a blank name is rejected.
+
+    Group:
+      type: object
+      required: [id, name, contacts_count, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/GroupId'
+        name:
+          type: string
+        contacts_count:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+          description: ISO 8601, UTC.
+          example: '2026-07-10T09:30:00Z'
+
+    GroupEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Group'
+
+    WebhookPayload:
+      type: object
+      description: The body of every webhook request. See "Webhooks".
+      required: [events]
+      properties:
+        events:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: |
+            1 to 100 events, possibly of different types, in no particular
+            order. An event can arrive again in a later request; deduplicate
+            on `id`.
+          items:
+            $ref: '#/components/schemas/WebhookEvent'
+
+    WebhookEvent:
+      description: |
+        One event. Branch on `type`. This schema lists only today's types;
+        more will be added (see "Compatibility"). Acknowledge an event of a
+        type you do not know with a `2xx` and ignore it.
+      oneOf:
+        - $ref: '#/components/schemas/MessageWebhookEvent'
+        - $ref: '#/components/schemas/BalanceLowWebhookEvent'
+        - $ref: '#/components/schemas/TestWebhookEvent'
+      discriminator:
+        propertyName: type
+        mapping:
+          message.delivered: '#/components/schemas/MessageWebhookEvent'
+          message.undelivered: '#/components/schemas/MessageWebhookEvent'
+          message.failed: '#/components/schemas/MessageWebhookEvent'
+          balance.low: '#/components/schemas/BalanceLowWebhookEvent'
+          webhook.test: '#/components/schemas/TestWebhookEvent'
+
+    MessageWebhookEvent:
+      type: object
+      description: A message changed status.
+      required: [id, type, created_at, data]
+      properties:
+        id:
+          $ref: '#/components/schemas/EventId'
+        type:
+          type: string
+          enum: [message.delivered, message.undelivered, message.failed]
+          description: |
+            The status the message reached: `delivered`, `undelivered` or
+            `failed` (see "Statuses").
+        created_at:
+          type: string
+          format: date-time
+          description: When the status change was recorded. ISO 8601, UTC.
+          example: '2026-07-10T09:30:12Z'
+        data:
+          allOf:
+            - $ref: '#/components/schemas/Message'
+          description: |
+            The message as `GET /messages/{id}` returns it. `status` and
+            `error` always match `type`, even if the message has moved on
+            since; the other fields describe the message when the request
+            was built.
+
+    BalanceLowWebhookEvent:
+      type: object
+      description: The balance reached a low-balance threshold.
+      required: [id, type, created_at, data]
+      properties:
+        id:
+          $ref: '#/components/schemas/EventId'
+        type:
+          type: string
+          enum: [balance.low]
+        created_at:
+          type: string
+          format: date-time
+          description: When the threshold tripped. ISO 8601, UTC.
+          example: '2026-07-10T09:31:00Z'
+        data:
+          $ref: '#/components/schemas/BalanceLow'
+
+    BalanceLow:
+      type: object
+      description: |
+        Sent when either low-balance threshold trips, at the same moments
+        the low-balance email is sent. It normally fires once per threshold
+        per top-up; rarely, two sends at the same moment can produce a
+        duplicate with a different event `id`. With auto-reload on, the
+        `last_reload` threshold charges your card instead and no event is
+        sent.
+      required: [balance, threshold]
+      properties:
+        balance:
+          allOf:
+            - $ref: '#/components/schemas/Money'
+          description: The credits available to send with when the threshold tripped, as `GET /account` reports `balance`.
+        threshold:
+          type: string
+          enum: [fixed, last_reload]
+          description: |
+            Which threshold tripped:
+
+            - `fixed`: the balance is at or below 25 credits.
+            - `last_reload`: the balance is below 10% of the last top-up.
+
+            New thresholds may be added; see "Compatibility".
+
+    TestWebhookEvent:
+      type: object
+      description: Sent when you press "Send test event" in Settings.
+      required: [id, type, created_at, data]
+      properties:
+        id:
+          $ref: '#/components/schemas/EventId'
+        type:
+          type: string
+          enum: [webhook.test]
+        created_at:
+          type: string
+          format: date-time
+          description: When you asked for the test. ISO 8601, UTC.
+          example: '2026-07-10T09:32:00Z'
+        data:
+          type: object
+          description: Carries nothing you need to read; its contents may change.

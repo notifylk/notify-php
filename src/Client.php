@@ -9,6 +9,11 @@ use Http\Discovery\Psr17FactoryDiscovery;
 use Notify\Internal\HttpClientFactory;
 use Notify\Internal\RetryPolicy;
 use Notify\Internal\Transport;
+use Notify\Resource\Account;
+use Notify\Resource\Campaigns;
+use Notify\Resource\Contacts;
+use Notify\Resource\Groups;
+use Notify\Resource\Messages;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestFactoryInterface;
 use Psr\Http\Message\ResponseFactoryInterface;
@@ -18,6 +23,7 @@ use Psr\Http\Message\StreamFactoryInterface;
  * The Notify.lk API v2 client.
  *
  *     $notify = new Notify\Client(getenv('NOTIFY_TOKEN'));
+ *     $result = $notify->messages->send(['from' => 'MyBrand', 'to' => '+94771234567', 'body' => 'Hello!']);
  */
 final class Client
 {
@@ -44,6 +50,21 @@ final class Client
         'response_factory',
         'sleeper',
     ];
+
+    /** Send messages and track their delivery. */
+    public readonly Messages $messages;
+
+    /** Campaigns: the messages of one send, with delivery counts. */
+    public readonly Campaigns $campaigns;
+
+    /** The address book. */
+    public readonly Contacts $contacts;
+
+    /** Contact groups. */
+    public readonly Groups $groups;
+
+    /** The account behind the token, and its balance. */
+    public readonly Account $account;
 
     private readonly Transport $transport;
 
@@ -149,6 +170,12 @@ final class Client
                     usleep((int) round($seconds * 1_000_000));
                 },
         );
+
+        $this->messages = new Messages($this->transport);
+        $this->campaigns = new Campaigns($this->transport);
+        $this->contacts = new Contacts($this->transport);
+        $this->groups = new Groups($this->transport);
+        $this->account = new Account($this->transport);
     }
 
     /**
