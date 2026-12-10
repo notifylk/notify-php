@@ -169,6 +169,15 @@ final class ExceptionMappingTest extends ApiTestCase
     }
 
     #[Test]
+    public function a_server_exception_exposes_retry_after(): void
+    {
+        $exception = $this->caught($this->error(503, 'service_unavailable', headers: ['Retry-After' => '3']), maxRetries: 0);
+
+        self::assertInstanceOf(ServerException::class, $exception);
+        self::assertSame(3, $exception->retryAfter());
+    }
+
+    #[Test]
     public function a_successful_response_that_is_not_json_throws(): void
     {
         $exception = $this->caught(new \Nyholm\Psr7\Response(200, [], 'not json'));

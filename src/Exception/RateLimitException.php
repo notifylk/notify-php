@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Notify\Exception;
 
-use Notify\Internal\RetryPolicy;
-
 /**
  * 429: a rate limit was exceeded (`rate_limited`). Thrown once the SDK's own
  * retries are used up, or straight away when `Retry-After` asks for a longer
@@ -18,8 +16,6 @@ class RateLimitException extends ApiException
      */
     public function retryAfter(): ?int
     {
-        $retryAfter = RetryPolicy::parseRetryAfter($this->response()?->header('Retry-After'), time());
-
-        return $retryAfter === null ? null : (int) ceil($retryAfter);
+        return $this->retryAfterHeader();
     }
 }
