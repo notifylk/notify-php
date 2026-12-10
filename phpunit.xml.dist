@@ -15,7 +15,16 @@
         <testsuite name="integration">
             <directory>tests/Integration</directory>
         </testsuite>
+        <!-- Calls a real API. Excluded by default; run it by hand with "composer smoke". -->
+        <testsuite name="smoke">
+            <directory>tests/Smoke</directory>
+        </testsuite>
     </testsuites>
+    <groups>
+        <exclude>
+            <group>smoke</group>
+        </exclude>
+    </groups>
     <source>
         <include>
             <directory>src</directory>
