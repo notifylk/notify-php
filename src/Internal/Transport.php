@@ -12,6 +12,7 @@ use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestFactoryInterface;
 use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamFactoryInterface;
 
 /**
@@ -81,9 +82,11 @@ final class Transport
 
             try {
                 $psrResponse = $this->httpClient->sendRequest($request);
-            } catch (ClientExceptionInterface $exception) {
+                $response = Response::fromPsr($psrResponse, self::readBody($psrResponse));
+            } catch (ClientExceptionInterface|BodyReadException $exception) {
                 $connectionException = new ApiConnectionException(
                     'Could not reach the Notify.lk API: ' . $exception->getMessage(),
+                    idempotencyKey: $idempotencyKey,
                     previous: $exception,
                 );
                 if ($retry >= $this->maxRetries) {
@@ -94,7 +97,6 @@ final class Transport
                 continue;
             }
 
-            $response = Response::fromPsr($psrResponse);
             if ($response->isSuccessful()) {
                 if ($response->body() !== '' && !$response->isJson()) {
                     throw new ApiException(
@@ -102,13 +104,14 @@ final class Transport
                         $response->status(),
                         requestId: $response->requestId(),
                         response: $response,
+                        idempotencyKey: $idempotencyKey,
                     );
                 }
 
                 return $response;
             }
 
-            $exception = ExceptionFactory::fromResponse($response);
+            $exception = ExceptionFactory::fromResponse($response, $idempotencyKey);
             if ($retry >= $this->maxRetries
                 || !$this->retryPolicy->shouldRetryStatus($method, $isSend, $response->status(), $exception->code())) {
                 throw $exception;
@@ -120,6 +123,42 @@ final class Transport
             }
             ($this->sleeper)($delay);
         }
+    }
+
+    /**
+     * Reads the whole body. Some clients (Symfony's Psr18Client) stream it
+     * lazily, so a timeout or a dropped connection can surface here, as an
+     * exception or only as a PHP warning and a truncated body. Both become a
+     * BodyReadException, which is retried like a network error.
+     *
+     * @throws BodyReadException
+     */
+    private static function readBody(ResponseInterface $response): string
+    {
+        $warning = null;
+        set_error_handler(static function (int $level, string $message) use (&$warning): bool {
+            $warning ??= $message;
+
+            return true;
+        });
+
+        try {
+            $stream = $response->getBody();
+            if ($stream->isSeekable()) {
+                $stream->rewind();
+            }
+            $body = $stream->getContents();
+        } catch (\RuntimeException $exception) {
+            throw new BodyReadException('Could not read the response body: ' . $exception->getMessage(), 0, $exception);
+        } finally {
+            restore_error_handler();
+        }
+
+        if ($warning !== null) {
+            throw new BodyReadException('Could not read the response body: ' . $warning);
+        }
+
+        return $body;
     }
 
     /**

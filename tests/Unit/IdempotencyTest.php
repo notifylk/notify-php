@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace Notify\Tests\Unit;
 
+use Notify\Exception\ApiConnectionException;
+use Notify\Exception\ApiException;
+use Notify\Exception\ServerException;
 use Notify\Internal\Uuid;
 use Notify\Tests\Support\ApiTestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 
 final class IdempotencyTest extends ApiTestCase
@@ -94,5 +98,75 @@ final class IdempotencyTest extends ApiTestCase
             self::assertMatchesRegularExpression(self::UUID_V4, $uuid);
         }
         self::assertCount(200, array_unique($uuids));
+    }
+
+    #[Test]
+    public function a_connection_error_on_a_send_exposes_the_generated_key(): void
+    {
+        $this->http->addException($this->networkError());
+        $this->http->addException($this->networkError());
+        $this->http->addException($this->networkError());
+
+        try {
+            $this->send($this->client());
+            self::fail('No exception was thrown.');
+        } catch (ApiConnectionException $exception) {
+            self::assertSame($this->requests()[0]->getHeaderLine('Idempotency-Key'), $exception->idempotencyKey());
+            self::assertMatchesRegularExpression(self::UUID_V4, (string) $exception->idempotencyKey());
+        }
+    }
+
+    /**
+     * @return iterable<string, array{int, string}>
+     */
+    public static function sendErrors(): iterable
+    {
+        yield '409 in progress, after the retries' => [409, 'idempotency_key_in_progress'];
+        yield '409 interrupted' => [409, 'idempotency_key_interrupted'];
+        yield '500' => [500, 'server_error'];
+        yield '503, after the retries' => [503, 'service_unavailable'];
+    }
+
+    #[Test]
+    #[DataProvider('sendErrors')]
+    public function an_error_on_a_send_exposes_the_key(int $status, string $code): void
+    {
+        foreach (range(1, 3) as $ignored) {
+            $this->http->addResponse($this->error($status, $code));
+        }
+
+        try {
+            $this->send($this->client());
+            self::fail('No exception was thrown.');
+        } catch (ApiException $exception) {
+            self::assertSame($this->requests()[0]->getHeaderLine('Idempotency-Key'), $exception->idempotencyKey());
+            self::assertNotNull($exception->idempotencyKey());
+        }
+    }
+
+    #[Test]
+    public function an_error_exposes_a_caller_supplied_key(): void
+    {
+        $this->http->addResponse($this->error(500, 'server_error'));
+
+        try {
+            $this->send($this->client(), 'order-1234');
+            self::fail('No exception was thrown.');
+        } catch (ServerException $exception) {
+            self::assertSame('order-1234', $exception->idempotencyKey());
+        }
+    }
+
+    #[Test]
+    public function an_error_on_a_request_that_is_not_a_send_has_no_key(): void
+    {
+        $this->http->addException($this->networkError());
+
+        try {
+            $this->client(['max_retries' => 0])->transport()->request('GET', '/account');
+            self::fail('No exception was thrown.');
+        } catch (ApiConnectionException $exception) {
+            self::assertNull($exception->idempotencyKey());
+        }
     }
 }

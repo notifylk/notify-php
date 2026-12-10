@@ -25,14 +25,17 @@ final class Response
         private readonly ?array $json,
     ) {}
 
-    public static function fromPsr(ResponseInterface $response): self
+    /**
+     * @param string|null $body the body when it has already been read; read from $response otherwise
+     */
+    public static function fromPsr(ResponseInterface $response, ?string $body = null): self
     {
         $headers = [];
         foreach ($response->getHeaders() as $name => $values) {
             $headers[strtolower((string) $name)] = array_values($values);
         }
 
-        $body = (string) $response->getBody();
+        $body ??= (string) $response->getBody();
         $json = null;
         if ($body !== '') {
             try {

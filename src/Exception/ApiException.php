@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Notify\Exception;
 
+use Notify\Internal\RetryPolicy;
 use Notify\Response;
 
 /**
@@ -25,6 +26,7 @@ class ApiException extends \RuntimeException
         private readonly array $error = [],
         private readonly ?string $requestId = null,
         private readonly ?Response $response = null,
+        private readonly ?string $idempotencyKey = null,
         ?\Throwable $previous = null,
     ) {
         parent::__construct($message, $status ?? 0, $previous);
@@ -98,11 +100,33 @@ class ApiException extends \RuntimeException
     }
 
     /**
+     * The `Idempotency-Key` the failed send used (yours or the one the SDK
+     * generated), or null when the request was not a send.
+     *
+     * After a connection error, a `409` or a `5xx`, send the same request
+     * again with this key: the API never sends or bills twice for one key.
+     */
+    public function idempotencyKey(): ?string
+    {
+        return $this->idempotencyKey;
+    }
+
+    /**
      * The response that caused this exception, or null when none was received.
      */
     public function response(): ?Response
     {
         return $this->response;
+    }
+
+    /**
+     * Seconds the `Retry-After` header asks to wait, or null when it is absent.
+     */
+    protected function retryAfterHeader(): ?int
+    {
+        $retryAfter = RetryPolicy::parseRetryAfter($this->response?->header('Retry-After'), time());
+
+        return $retryAfter === null ? null : (int) ceil($retryAfter);
     }
 
     /**

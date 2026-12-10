@@ -68,7 +68,7 @@ final class ExceptionFactory
         429 => RateLimitException::class,
     ];
 
-    public static function fromResponse(Response $response): ApiException
+    public static function fromResponse(Response $response, ?string $idempotencyKey = null): ApiException
     {
         $error = self::error($response);
         $code = \is_string($error['code'] ?? null) ? $error['code'] : null;
@@ -80,7 +80,7 @@ final class ExceptionFactory
 
         $class = self::classFor($code, $response->status());
 
-        return new $class($message, $response->status(), $code, $error, $requestId, $response);
+        return new $class($message, $response->status(), $code, $error, $requestId, $response, $idempotencyKey);
     }
 
     /**
