@@ -1,37 +1,59 @@
 {
     "name": "notifylk/notify-php",
-    "version": "1.0",
-    "description": "",
+    "description": "Official PHP SDK for the Notify.lk API v2",
+    "type": "library",
     "keywords": [
-        "swagger",
-        "php",
-        "sdk",
-        "api"
+        "notify.lk",
+        "notifylk",
+        "sms",
+        "api",
+        "sdk"
     ],
-    "homepage": "http://swagger.io",
+    "homepage": "https://github.com/notifylk/notify-php",
     "license": "Apache-2.0",
-    "authors": [
-        {
-            "name": "Swagger and contributors",
-            "homepage": "https://github.com/swagger-api/swagger-codegen"
-        }
-    ],
     "require": {
-        "php": ">=5.4",
-        "ext-curl": "*",
-        "ext-json": "*",
-        "ext-mbstring": "*"
+        "php": "^8.1",
+        "nyholm/psr7": "^1.8.1",
+        "php-http/discovery": "^1.19",
+        "psr/http-client": "^1.0",
+        "psr/http-factory": "^1.0",
+        "psr/http-message": "^1.1 || ^2.0"
     },
     "require-dev": {
-        "phpunit/phpunit": "~4.8",
-        "satooshi/php-coveralls": "~1.0",
-        "squizlabs/php_codesniffer": "~2.6",
-        "friendsofphp/php-cs-fixer": "~1.12"
+        "friendsofphp/php-cs-fixer": "^3.64",
+        "guzzlehttp/guzzle": "^7.9",
+        "php-http/mock-client": "^1.6",
+        "phpstan/phpstan": "^2.1.22",
+        "phpunit/phpunit": "^10.5 || ^11.5 || ^12.0",
+        "symfony/http-client": "^6.4 || ^7.0 || ^8.0",
+        "symfony/yaml": "^6.4 || ^7.0 || ^8.0"
+    },
+    "suggest": {
+        "ext-curl": "Used by the built-in HTTP client when no PSR-18 client is installed",
+        "guzzlehttp/guzzle": "A PSR-18 HTTP client the SDK discovers and configures with its timeouts",
+        "symfony/http-client": "A PSR-18 HTTP client the SDK discovers and configures with its timeouts"
     },
     "autoload": {
-        "psr-4": { "NotifyLk\\" : "src/" }
+        "psr-4": {
+            "Notify\\": "src/"
+        }
     },
     "autoload-dev": {
-        "psr-4": { "NotifyLk\\" : "test/" }
+        "psr-4": {
+            "Notify\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "allow-plugins": {
+            "php-http/discovery": true
+        },
+        "sort-packages": true
+    },
+    "scripts": {
+        "test": "phpunit",
+        "smoke": "phpunit --testsuite smoke --group smoke",
+        "stan": "phpstan analyse --memory-limit=1G",
+        "cs": "php-cs-fixer check --diff",
+        "cs:fix": "php-cs-fixer fix"
     }
 }
