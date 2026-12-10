@@ -42,7 +42,16 @@ final class CurlClient implements ClientInterface
             throw new CurlNetworkException('Could not initialise cURL.', $request);
         }
 
+        $body = (string) $request->getBody();
+
+        // "Expect:" stops cURL from sending "Expect: 100-continue".
         $headerLines = ['Expect:'];
+        if ($body === '' && !$request->hasHeader('Content-Type')) {
+            // A bodiless POST, PUT, PATCH or DELETE is sent with empty
+            // POSTFIELDS (below); "Content-Type:" stops cURL from adding
+            // a form Content-Type to it.
+            $headerLines[] = 'Content-Type:';
+        }
         foreach ($request->getHeaders() as $name => $values) {
             $headerLines[] = $name . ': ' . implode(', ', $values);
         }
@@ -80,7 +89,6 @@ final class CurlClient implements ClientInterface
             $options[\CURLOPT_NOBODY] = true;
         }
 
-        $body = (string) $request->getBody();
         if ($body !== '' || !\in_array($method, ['GET', 'HEAD'], true)) {
             // An empty string still makes cURL send "Content-Length: 0", which
             // servers and proxies expect on a POST, PUT, PATCH or DELETE.

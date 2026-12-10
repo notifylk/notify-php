@@ -71,6 +71,7 @@ final class CurlClientTest extends TestCase
             self::assertSame($method, $body['method']);
             self::assertIsArray($body['headers']);
             self::assertSame('0', $body['headers']['content-length'] ?? null, $method);
+            self::assertArrayNotHasKey('content-type', $body['headers'], $method);
         }
     }
 
