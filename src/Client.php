@@ -22,7 +22,7 @@ use Psr\Http\Message\StreamFactoryInterface;
 /**
  * The Notify.lk API v2 client.
  *
- *     $notify = new Notify\Client(getenv('NOTIFY_TOKEN'));
+ *     $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
  *     $result = $notify->messages->send(['from' => 'MyBrand', 'to' => '+94771234567', 'body' => 'Hello!']);
  */
 final class Client
