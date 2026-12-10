@@ -101,6 +101,9 @@ final class ApiSmokeTest extends TestCase
         self::assertSame(201, $first->status());
         self::assertFalse($first->isReplayed());
         self::assertTrue($second->isReplayed());
+        self::assertSame(201, $second->status());
+        self::assertNotNull($first->requestId());
+        self::assertSame($first->requestId(), $second->requestId());
         self::assertSame($first->data()['campaign'] ?? null, $second->data()['campaign'] ?? null);
     }
 

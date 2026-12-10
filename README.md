@@ -100,14 +100,15 @@ $result = $notify->messages->sendBulk([
     ],
 ]);
 
-foreach ($result->items() as $item) {
-    if ($item->status() === 'accepted') {
-        echo "Item {$item->index()}: campaign {$item->campaign()->id()}\n";
-    } else {
-        echo "Item {$item->index()} failed: {$item->error()['code']}\n";
-    }
+foreach ($result->accepted() as $item) {
+    echo "Item {$item->index()}: campaign {$item->campaign()?->id()}\n";
+}
+foreach ($result->failed() as $item) {
+    echo "Item {$item->index()} failed: {$item->error()?->code()}\n";
 }
 ```
+
+`results()` returns every item in request order; `isAccepted()` and `isFailed()` tell them apart. The response is `200` even when items fail. Fix a failed item and send it in a new request with a new idempotency key: resending the same request with the same key only replays these results. An item that failed with `server_error` may or may not have been sent, so check `messages->list(['client_ref' => ...])` before resending it.
 
 ### Scheduled send
 
@@ -122,7 +123,7 @@ $result = $notify->messages->send([
 ]);
 
 // Changed your mind? Cancel the campaign before it starts.
-$notify->campaigns->cancel($result->campaign()->id());
+$notify->campaigns->cancel($result->campaign()?->id());
 ```
 
 ## Reading and listing
@@ -131,7 +132,7 @@ $notify->campaigns->cancel($result->campaign()->id());
 $message = $notify->messages->get('msg_01JDQ3X7KB3M8T4ZP6R0N5EWAC');
 
 $account = $notify->account->get();
-echo $account->balance()->amount(); // a string such as "1250.50": amounts are never floats
+echo $account->balance()?->amount(); // a string such as "1250.50": amounts are never floats
 ```
 
 List operations are cursor-paginated and return one page:
@@ -185,9 +186,11 @@ try {
     // Fix the request: $e->fields() is ['to' => ['...'], ...]
 } catch (Exception\InsufficientBalanceException $e) {
     // Top up. Nothing was sent.
-} catch (Exception\ApiConnectionException | Exception\ServerException $e) {
-    // The outcome is unknown. Resend later with the same key: it is never sent twice.
+} catch (Exception\ApiConnectionException $e) {
+    // No response: the outcome is unknown. Resend later with the same key; it is never sent twice.
     queueResend($request, $e->idempotencyKey());
+} catch (Exception\ServerException $e) {
+    // See "Retries and idempotency" below: a 503 can be resent with the same key, a 500 cannot.
 } catch (Exception\ApiException $e) {
     error_log("Notify.lk error {$e->code()} (request {$e->requestId()}): {$e->getMessage()}");
 }
@@ -207,16 +210,36 @@ The SDK retries the failures that are safe to retry, up to `max_retries` times (
 | Other `5xx` | retried | not retried | not retried |
 | Other `4xx` | not retried | not retried | not retried |
 
-**Sends are idempotent.** `send` and `sendBulk` carry an `Idempotency-Key`: a new UUID v4 for each call, reused on every retry of that call. The API never sends or bills twice for one key, so a retry after a timeout cannot send twice. A send's `500` is not retried because the API would only replay the same `500`.
+**Sends are idempotent.** `send` and `sendBulk` carry an `Idempotency-Key`: a new UUID v4 for each call, reused on every retry of that call. A retry with the same key and the same request never sends or bills again: the API returns the original response (same status, body and `X-Request-Id`) with `isReplayed()` true. Keys are scoped to your account and kept for 24 hours. Reusing a key for a different request is rejected (`IdempotencyException`, code `idempotency_key_reused`): a new request needs a new key.
 
-When a send still fails with an unknown outcome (`ApiConnectionException` or a `5xx`), the exception's `idempotencyKey()` is the key it used. Resend the same request with that key, now or later from a queue, and the API either returns the original result or completes the send once:
+When a send still fails after the SDK's retries, the exception's `idempotencyKey()` is the key it used. What to do next depends on the failure:
+
+| Failure | Was anything sent? | What to do |
+| --- | --- | --- |
+| `ApiConnectionException` (no response) | Unknown | Resend the same request with the **same key**, now or later from a queue. It either returns the original result or sends once. |
+| `ServerException` with status `503` | No | Resend with the **same key** after `retryAfter()` seconds. |
+| `RateLimitException`, `InsufficientBalanceException`, other `4xx` | No | Fix the cause, then resend; the same key works. |
+| `IdempotencyException`, code `idempotency_key_in_progress` | The first attempt is still running | Wait and resend with the same key (the SDK already retried it). |
+| `IdempotencyException`, code `idempotency_key_interrupted` | Partly: `details()['campaign_ids']` lists the campaigns it created | Check those campaigns and send anything missing with a **new key**. When `campaign_ids` is absent, check `messages->list(['client_ref' => ...])`. |
+| `ServerException` with status `500` (or another `5xx`) | Unknown | **Do not** resend with the same key: the API replays the same `500` for the key's 24 hours. Check `messages->list(['client_ref' => ...])` and send whatever is missing with a **new key**. |
 
 ```php
-$result = $notify->messages->send($request, idempotencyKey: $savedKey);
-$result->isReplayed(); // true when the API returned the result of the earlier attempt
+use Notify\Exception;
+
+try {
+    $result = $notify->messages->send($request, ['idempotency_key' => $savedKey]);
+    $result->isReplayed(); // true when the API returned the result of the earlier attempt
+} catch (Exception\ServerException $e) {
+    if ($e->status() === 503) {
+        // Nothing was sent: resend later with the same $savedKey.
+    } else {
+        // Unknown outcome, and the key is spent: reconcile by client_ref, then resend what is missing with a new key.
+        $sent = iterator_to_array($notify->messages->list(['client_ref' => $request['client_ref']])->autoPaginate());
+    }
+}
 ```
 
-To make a send idempotent across your own retries from the start (a queued job that may run twice, for example), pass a key of your own, derived from your data, such as `"order-1234-shipped"`.
+Set a `client_ref` on every send you may need to reconcile: it is the filter to find what a send created. To make a send idempotent across your own retries from the start (a queued job that may run twice, for example), pass a key of your own, derived from your data, such as `"order-1234-shipped"`.
 
 ## Webhooks
 
@@ -262,7 +285,7 @@ The headers can be `$_SERVER`, `getallheaders()`, a flat array (`['webhook-id' =
 
 ### Laravel
 
-Read the body with `$request->getContent()`, and register the route without CSRF protection (in `routes/api.php`, or with its path excluded from CSRF verification):
+Read the body with `$request->getContent()`, and turn CSRF protection off for the route (Laravel 11 and later shown):
 
 ```php
 use Illuminate\Http\Request;
@@ -285,8 +308,10 @@ Route::post('/webhooks/notify', function (Request $request) {
     }
 
     return response()->noContent();
-});
+})->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class);
 ```
+
+Instead of `withoutMiddleware()`, you can exclude the path in `bootstrap/app.php` with `$middleware->validateCsrfTokens(except: ['webhooks/notify'])`. Or put the route in `routes/api.php` (after `php artisan install:api`), which has no CSRF protection; its URL then starts with `/api`.
 
 ### PSR-7
 
@@ -309,6 +334,8 @@ Requests are signed as the [Standard Webhooks](https://www.standardwebhooks.com)
 - The signature is the base64 HMAC-SHA256 of `{webhook-id}.{webhook-timestamp}.{raw body}`, keyed with the base64-decoded part of the secret after `whsec_` (padded or not).
 - Every space-separated `v1,` entry of `webhook-signature` is checked with a constant-time comparison, and any match is accepted, so verification keeps working while a secret is rotated.
 - `webhook-timestamp` must be an integer within 5 minutes of your clock, in either direction, which stops replays. Keep your server's clock in sync (NTP). The fourth argument changes the window, in seconds: `Webhook::verify($body, $headers, $secret, 600)`.
+
+In your own tests, verify a recorded request by passing the time it was signed: `Webhook::verify($body, $headers, $secret, now: 1796465730)`.
 
 A secret that is empty, or not `whsec_` followed by base64, is a setup mistake rather than a bad request: it throws `InvalidArgumentException`.
 

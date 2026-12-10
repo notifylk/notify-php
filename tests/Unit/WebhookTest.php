@@ -102,6 +102,17 @@ final class WebhookTest extends TestCase
         self::assertCount(1, Webhook::verify(self::BODY, $headers, self::SECRET, now: self::NOW));
     }
 
+    #[Test]
+    public function it_accepts_a_signature_without_base64_padding(): void
+    {
+        $signature = self::sign(self::SECRET, self::ID, (string) self::NOW, self::BODY);
+        self::assertStringEndsWith('=', $signature);
+
+        $headers = self::headers(['webhook-signature' => rtrim($signature, '=')]);
+
+        self::assertCount(1, Webhook::verify(self::BODY, $headers, self::SECRET, now: self::NOW));
+    }
+
     /**
      * @return iterable<string, array{array<mixed>}>
      */

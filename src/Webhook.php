@@ -41,7 +41,8 @@ final class Webhook
      * @param array<mixed> $headers   the request headers (see above)
      * @param string       $secret    the endpoint's signing secret: `whsec_` and base64
      * @param int          $tolerance seconds the `webhook-timestamp` may be away from now, in either direction
-     * @param int|null     $now       the current Unix time; null for time(). For tests.
+     * @param int|null     $now       the current Unix time; null for time(). Pass a fixed time to verify recorded
+     *                                requests in your own tests.
      *
      * @return list<WebhookEvent> the events of the request, of every type, including types the SDK does not know
      *
@@ -72,10 +73,11 @@ final class Webhook
             throw new WebhookVerificationException(\sprintf('The webhook-timestamp is %d seconds in the future, more than the %d allowed.', -$age, $tolerance));
         }
 
-        $expected = base64_encode(hash_hmac('sha256', "{$id}.{$timestamp}.{$rawBody}", $key, true));
+        // Base64 padding is optional in the comparison, so a signature sent without it still matches.
+        $expected = rtrim(base64_encode(hash_hmac('sha256', "{$id}.{$timestamp}.{$rawBody}", $key, true)), '=');
         $matched = false;
         foreach ($signatures as $signature) {
-            if (hash_equals($expected, $signature)) {
+            if (hash_equals($expected, rtrim($signature, '='))) {
                 $matched = true;
                 break;
             }
