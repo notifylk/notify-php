@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Notify\Tests\Integration;
 
 use Notify\Internal\Curl\CurlClient;
+use Notify\Tests\Support\RunsBuiltInServer;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\Test;
@@ -17,49 +18,7 @@ use Psr\Http\Client\NetworkExceptionInterface;
 #[RequiresPhpExtension('curl')]
 final class CurlClientTest extends TestCase
 {
-    /** @var resource|null */
-    private static $server;
-
-    private static string $baseUrl = '';
-
-    public static function setUpBeforeClass(): void
-    {
-        $socket = stream_socket_server('tcp://127.0.0.1:0');
-        self::assertIsResource($socket);
-        $address = (string) stream_socket_get_name($socket, false);
-        fclose($socket);
-
-        $process = proc_open(
-            [\PHP_BINARY, '-S', $address, __DIR__ . '/../Fixtures/server.php'],
-            [1 => ['file', \PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'w'], 2 => ['file', \PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'w']],
-            $pipes,
-        );
-        self::assertIsResource($process);
-        self::$server = $process;
-        self::$baseUrl = 'http://' . $address;
-
-        $deadline = microtime(true) + 10;
-        while (microtime(true) < $deadline) {
-            $connection = @fsockopen('127.0.0.1', (int) substr($address, strrpos($address, ':') + 1), $errno, $error, 0.1);
-            if ($connection !== false) {
-                fclose($connection);
-
-                return;
-            }
-            usleep(50_000);
-        }
-
-        self::fail('The built-in web server did not start.');
-    }
-
-    public static function tearDownAfterClass(): void
-    {
-        if (self::$server !== null) {
-            proc_terminate(self::$server);
-            proc_close(self::$server);
-            self::$server = null;
-        }
-    }
+    use RunsBuiltInServer;
 
     #[Test]
     public function it_sends_a_get_request_and_reads_the_response(): void
@@ -99,6 +58,20 @@ final class CurlClientTest extends TestCase
         self::assertSame('{"fname":"Kasun"}', $body['body']);
         self::assertIsArray($body['headers']);
         self::assertSame('application/json', $body['headers']['content-type']);
+    }
+
+    #[Test]
+    public function it_sends_content_length_zero_on_a_write_without_a_body(): void
+    {
+        foreach (['POST', 'DELETE'] as $method) {
+            $response = $this->client()->sendRequest((new Psr17Factory())->createRequest($method, self::$baseUrl . '/campaigns/1/cancel'));
+
+            $body = json_decode((string) $response->getBody(), true, 512, \JSON_THROW_ON_ERROR);
+            self::assertIsArray($body);
+            self::assertSame($method, $body['method']);
+            self::assertIsArray($body['headers']);
+            self::assertSame('0', $body['headers']['content-length'] ?? null, $method);
+        }
     }
 
     #[Test]

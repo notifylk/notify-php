@@ -20,6 +20,24 @@ foreach ($_SERVER as $name => $value) {
 if (isset($_SERVER['CONTENT_TYPE'])) {
     $headers['content-type'] = $_SERVER['CONTENT_TYPE'];
 }
+if (isset($_SERVER['CONTENT_LENGTH'])) {
+    $headers['content-length'] = $_SERVER['CONTENT_LENGTH'];
+}
+
+if ($path === '/slow-body') {
+    http_response_code(200);
+    header('Content-Type: application/json');
+    header('Content-Length: 28');
+    echo '{"data":';
+    while (ob_get_level() > 0) {
+        ob_end_flush();
+    }
+    flush();
+    sleep(3);
+    echo '{"name":"Acme Ltd"}}';
+
+    return;
+}
 
 http_response_code($path === '/missing' ? 404 : 200);
 header('Content-Type: application/json');

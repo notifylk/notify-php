@@ -81,7 +81,9 @@ final class CurlClient implements ClientInterface
         }
 
         $body = (string) $request->getBody();
-        if ($body !== '') {
+        if ($body !== '' || !\in_array($method, ['GET', 'HEAD'], true)) {
+            // An empty string still makes cURL send "Content-Length: 0", which
+            // servers and proxies expect on a POST, PUT, PATCH or DELETE.
             $options[\CURLOPT_POSTFIELDS] = $body;
         }
 
