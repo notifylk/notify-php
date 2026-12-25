@@ -47,10 +47,10 @@ final class ResourcesTest extends ApiTestCase
     }
 
     #[Test]
-    public function schedule_at_takes_a_date_time_and_is_sent_in_the_spec_format(): void
+    public function scheduled_at_takes_a_date_time_and_is_sent_in_the_spec_format(): void
     {
         $example = Spec::requestExample('sendMessage', 'scheduled');
-        self::assertIsString($example['schedule_at']);
+        self::assertIsString($example['scheduled_at']);
         $campaign = ['status' => 'scheduled'] + Spec::example('Campaign');
         $this->http->addResponse($this->json(202, ['data' => ['campaign' => $campaign, 'messages' => []]], ['Idempotent-Replayed' => 'true']));
 
@@ -58,7 +58,7 @@ final class ResourcesTest extends ApiTestCase
             'from' => 'MyBrand',
             'to' => '+94771234567',
             'body' => 'Hello!',
-            'schedule_at' => new \DateTimeImmutable($example['schedule_at']),
+            'scheduled_at' => new \DateTimeImmutable($example['scheduled_at']),
         ]);
 
         self::assertSame($example, json_decode((string) $this->requests()[0]->getBody(), true));
@@ -84,11 +84,11 @@ final class ResourcesTest extends ApiTestCase
     {
         $this->http->addResponse($this->json(202, ['data' => ['campaign' => Spec::example('Campaign'), 'messages' => []]]));
 
-        $this->client()->messages->sendBulk(['schedule_at' => $dateTime, 'messages' => [['from' => 'MyBrand', 'to' => '+94771234567', 'body' => 'Hello!']]]);
+        $this->client()->messages->sendBulk(['scheduled_at' => $dateTime, 'messages' => [['from' => 'MyBrand', 'to' => '+94771234567', 'body' => 'Hello!']]]);
 
         $body = json_decode((string) $this->requests()[0]->getBody(), true);
         self::assertIsArray($body);
-        self::assertSame($expected, $body['schedule_at']);
+        self::assertSame($expected, $body['scheduled_at']);
     }
 
     #[Test]
@@ -294,7 +294,7 @@ final class ResourcesTest extends ApiTestCase
     {
         $this->http->addResponse($this->json(200, ['data' => Spec::example('Contact')]));
 
-        $this->client()->contacts->patch('ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ', ['first_name' => null, 'a_field_added_later' => ['nested' => true]]);
+        $this->client()->contacts->update('ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ', ['first_name' => null, 'a_field_added_later' => ['nested' => true]]);
 
         self::assertSame('{"first_name":null,"a_field_added_later":{"nested":true}}', (string) $this->requests()[0]->getBody());
     }

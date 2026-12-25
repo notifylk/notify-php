@@ -60,6 +60,7 @@ final class Message extends ApiObject
 
     /**
      * The text sent to this recipient, with `[fname]` / `[lname]` filled in.
+     * Always set for SMS; may be null on other channels.
      */
     public function body(): ?string
     {
