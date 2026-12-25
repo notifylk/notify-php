@@ -35,7 +35,7 @@ final class Campaign extends ApiObject
     }
 
     /**
-     * The status, e.g. `scheduled` or `sent`, as the API sent it.
+     * The status, e.g. `scheduled` or `completed`, as the API sent it.
      */
     public function status(): ?string
     {
@@ -76,7 +76,7 @@ final class Campaign extends ApiObject
     }
 
     /**
-     * The message text, as submitted.
+     * The message text, as submitted. Always set for SMS; may be null on other channels.
      */
     public function body(): ?string
     {

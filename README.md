@@ -87,7 +87,9 @@ foreach ($result->messages() as $message) { // and one message per recipient
 }
 ```
 
-`to` also takes a list of up to 1,000 numbers. For Sinhala, Tamil or other non-GSM text, pass `'unicode' => true`: the encoding is never guessed from the body, and without it the message is sent as GSM and may arrive garbled.
+`to` also takes a list of up to 1,000 numbers. A number listed twice gets one message.
+
+The encoding is detected from the body: Sinhala, Tamil and other text that GSM cannot carry is sent and billed as unicode. Pass `unicode` to choose it yourself. Only the body is looked at, so if your contacts' names (`[fname]`, `[lname]`) are in Sinhala or Tamil and the body is not, pass `'unicode' => true`, or the names arrive as `?`.
 
 ### Bulk send
 
@@ -97,7 +99,7 @@ One request with up to 100 items, each with its own body and recipients (at most
 $result = $notify->messages->sendBulk([
     'messages' => [
         ['from' => 'MyBrand', 'to' => '+94771234567', 'body' => 'Hi Kasun, your table is ready.'],
-        ['from' => 'MyBrand', 'to' => ['+94712345678', '+94713456789'], 'body' => 'ඔබේ ඇණවුම සූදානම්.', 'unicode' => true],
+        ['from' => 'MyBrand', 'to' => ['+94712345678', '+94713456789'], 'body' => 'ඔබේ ඇණවුම සූදානම්.'],
     ],
 ]);
 
@@ -113,14 +115,14 @@ foreach ($result->failed() as $item) {
 
 ### Scheduled send
 
-Pass `schedule_at`, an ISO 8601 date-time in the future with an explicit offset. The API answers with the campaign and no messages yet: they are created (and billed) when the schedule fires. `schedule_at` works on `sendBulk` too, for every item.
+Pass `scheduled_at`, an ISO 8601 date-time in the future with an explicit offset. The API answers with the campaign and no messages yet: they are created (and billed) when the schedule fires. `scheduled_at` works on `sendBulk` too, for every item.
 
 ```php
 $result = $notify->messages->send([
     'from' => 'MyBrand',
     'to' => '+94771234567',
     'body' => 'Reminder: your appointment is tomorrow at 10:00.',
-    'schedule_at' => '2026-07-10T15:00:00+05:30',
+    'scheduled_at' => '2026-07-10T15:00:00+05:30',
 ]);
 
 // Changed your mind? Cancel the campaign before it starts.
@@ -142,7 +144,7 @@ $contact = $notify->contacts->create([
 $contact->wasCreated(); // true for a new contact, false when the contact with this number was updated or restored
 ```
 
-`contacts` and `groups` also have `list()`, `get()`, `update()` (replaces the fields), `patch()` (changes only the fields you pass) and `delete()`.
+`contacts` and `groups` also have `list()`, `get()`, `update()` (changes only the fields you pass; pass `null` to clear one) and `delete()`.
 
 ## Reading and listing
 
@@ -186,7 +188,7 @@ Every API error is a `Notify\Exception\ApiException`, or one of its subclasses b
 | `AuthenticationException` | `401`: the token is missing, wrong, revoked or expired. |
 | `PermissionException` | `403`: the account is inactive, API access is not enabled, or the token lacks a scope. |
 | `NotFoundException` | `404`: no such resource on your account. |
-| `ValidationException` | `422`: the request is invalid. `fields()` has the errors per field. |
+| `ValidationException` | `422`: the request is invalid, or has a field or filter the API does not know. `fields()` has the errors per field. |
 | `InsufficientBalanceException` | `402`: not enough credit. Nothing was sent or billed. |
 | `RateLimitException` | `429`, after the retries. `retryAfter()` is the number of seconds to wait. |
 | `IdempotencyException` | An `Idempotency-Key` problem, such as one key reused for a different request. |

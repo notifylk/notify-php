@@ -73,7 +73,7 @@ final class RetryPolicyTest extends TestCase
         yield 'HEAD 502' => ['HEAD', false, 502, null, true];
         yield 'send 500' => ['POST', true, 500, 'server_error', false];
         yield 'send 502' => ['POST', true, 502, null, false];
-        yield 'PUT 500' => ['PUT', false, 500, 'server_error', false];
+        yield 'PATCH 500' => ['PATCH', false, 500, 'server_error', false];
         yield 'GET 404' => ['GET', false, 404, 'not_found', false];
         yield 'GET 422' => ['GET', false, 422, 'validation_failed', false];
         yield 'send 402' => ['POST', true, 402, 'insufficient_balance', false];

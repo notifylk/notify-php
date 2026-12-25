@@ -73,38 +73,11 @@ final class Contacts extends AbstractResource
     }
 
     /**
-     * Replaces a contact (`PUT /contacts/{id}`, operation `updateContact`).
-     *
-     * `first_name`, `last_name`, `email` and `address` are all set from
-     * $params: any you leave out are cleared. `phone_number` is kept when
-     * left out, and `group_id` only adds a group. Use patch() to change only
-     * some fields.
-     *
-     * @param string $id the contact id (`ct_...`)
-     * @param array{
-     *     phone_number?: string|null,
-     *     first_name?: string|null,
-     *     last_name?: string|null,
-     *     email?: string|null,
-     *     address?: string|null,
-     *     group_id?: string|null,
-     * } $params the request body, keyed by the API's field names
-     *
-     * @throws ApiException              on an error response
-     * @throws \InvalidArgumentException for an empty id
-     */
-    public function update(string $id, array $params): Contact
-    {
-        $response = $this->transport->request('PUT', self::path('/contacts/%s', $id), json: self::params($params));
-
-        return Contact::fromArray(self::data($response), $response->requestId());
-    }
-
-    /**
-     * Updates some fields of a contact (`PATCH /contacts/{id}`, operation `patchContact`).
+     * Updates some fields of a contact (`PATCH /contacts/{id}`, operation `updateContact`).
      *
      * Only the fields you pass change; pass `first_name`, `last_name`,
-     * `email` or `address` as null to clear it.
+     * `email` or `address` as null to clear it. `group_id` adds the contact to
+     * that group; its other groups are kept.
      *
      * @param string $id the contact id (`ct_...`)
      * @param array{
@@ -119,7 +92,7 @@ final class Contacts extends AbstractResource
      * @throws ApiException              on an error response
      * @throws \InvalidArgumentException for an empty id
      */
-    public function patch(string $id, array $params): Contact
+    public function update(string $id, array $params): Contact
     {
         $response = $this->transport->request('PATCH', self::path('/contacts/%s', $id), json: self::params($params));
 

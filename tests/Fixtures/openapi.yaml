@@ -12,7 +12,7 @@ info:
     ## Beta
     API v2 is in beta. It is ready to build on: the endpoints, fields and
     behaviour documented here are what the API does today, and the
-    "Compatibility" promise below applies during the beta as it will after
+    promise in "Compatibility" applies during the beta as it will after
     it. While in beta, v2 is enabled per account. To use it before the
     public launch, contact support at
     [support@notify.lk](mailto:support@notify.lk) and we will turn it on for
@@ -31,6 +31,12 @@ info:
     - Each item in the `messages` list of `POST /messages/bulk` is one body
       for one or more recipients, not a single message: it becomes one
       campaign, and each of its recipients becomes one message.
+
+    ### Data retention
+    A campaign and its messages are deleted 12 months after the campaign was
+    created. After that they are no longer listed, and `GET /campaigns/{id}`
+    and `GET /messages/{id}` return `404 not_found`. Store what you need for
+    longer on your side. Contacts and groups are kept until you delete them.
 
     ## Channels
     Every message and campaign has a `channel`. `sms` is currently the only
@@ -63,9 +69,20 @@ info:
 
     ## Phone numbers
     All phone numbers are E.164 formatted (`+94771234567`), in requests and
-    responses. Numbers from countries not yet supported for delivery are
+    responses: a `+` and digits only, without spaces, dashes or brackets.
+    Send the exact international form (`+94713221553` for a Sri Lankan number).
+    Surrounding whitespace and a domestic trunk prefix after `+94` are rejected.
+    Numbers from countries not yet supported for delivery are
     rejected with an `unsupported_destination` error — check
     `details.supported_countries`.
+
+    ### Duplicate recipients
+    A number that appears more than once in `to` gets one message and is
+    billed once, so the campaign's `recipients` and the `messages` list can
+    be shorter than the list you sent. Match messages to your numbers by
+    `to`, not by position. Numbers are merged within one `POST /messages`
+    request or one item of `POST /messages/bulk`, not across items. The limit
+    of 1000 recipients counts the numbers as sent, duplicates included.
 
     ## Address book
     Sending adds each recipient to your contacts, unless you pass
@@ -107,22 +124,27 @@ info:
     A `failed` or `undelivered` message has an `error` saying why; see the
     Message schema. Every other message has `error: null`.
 
-    Campaign: `scheduled` / `processing` / `queued` / `sent` / `failed` /
-    `cancelled`. Once its messages exist, a campaign is `queued` while any of
-    them is `queued`, and `sent` once none is. Its `sent` count is the
-    number of messages the operator accepted, whatever happened to them
-    afterwards: those with status `sent`, `delivered` or `undelivered`.
+    Campaign: `scheduled` / `processing` / `queued` / `completed` /
+    `failed` / `cancelled`. Once its messages exist, a campaign is `queued`
+    while any of them is `queued`, and `completed` once none is.
+
+    `completed` means we have finished submitting the campaign, not that its
+    messages arrived: some or all of them may have `failed`. Delivery
+    reports can still come in after it, so the `delivered` and `undelivered`
+    counts can keep changing. The `sent` count is the number of messages the
+    operator accepted, whatever happened to them afterwards: those with
+    status `sent`, `delivered` or `undelivered`.
 
     New statuses may be added, for example for channels that report more
     steps than SMS; see "Compatibility".
 
     ## Scheduled sends
-    Requests with `schedule_at` return `202` and no per-recipient messages —
+    Requests with `scheduled_at` return `202` and no per-recipient messages —
     they are created (and billed) when the schedule fires. Poll
     `GET /campaigns/{id}` until the status leaves `scheduled`, then fetch the
     messages via `GET /messages?campaign_id=...`.
 
-    `schedule_at` must be an ISO 8601 date-time with an explicit offset, such
+    `scheduled_at` must be an ISO 8601 date-time with an explicit offset, such
     as `2026-07-10T15:00:00+05:30` or `2026-07-10T09:30:00Z` (fractional
     seconds are allowed). Relative values such as `tomorrow` and times
     without an offset are rejected. It must be in the future and within the
@@ -149,14 +171,15 @@ info:
 
     | Status | Code | Meaning |
     | --- | --- | --- |
-    | 400 | `invalid_json` | The body has a JSON `Content-Type` but cannot be parsed. Nothing is validated or sent. |
-    | 400 | `invalid_idempotency_key` | The `Idempotency-Key` header is empty or too long. |
+    | 400 | `invalid_json` | The body has a JSON `Content-Type` but cannot be parsed, or is not a JSON object. An empty array (`[]`) counts as an empty body. Campaign cancellation uses no body and accepts any valid JSON. |
+    | 400 | `invalid_idempotency_key` | The `Idempotency-Key` header is empty, exceeds 255 bytes or contains invalid UTF-8. |
     | 400 | `bad_request` | The request could not be understood. |
     | 401 | `unauthenticated` | Missing, invalid, expired or revoked token. |
     | 402 | `insufficient_balance` | The balance cannot cover the send; see `details.required` and `details.available`. |
     | 403 | `account_inactive` | The account behind the token is inactive. |
     | 403 | `api_access_not_enabled` | API v2 is not enabled for the account behind the token yet. |
     | 403 | `insufficient_scope` | The token lacks the scope this operation needs; see `details.required_scopes` (any one of them is enough). |
+    | 403 | `phone_not_verified` | The account is on the free package and its phone number is not verified, so it cannot send. Verify the number in the dashboard. |
     | 403 | `forbidden` | The token may not perform this action. |
     | 404 | `not_found` | Unknown path, or a resource that does not exist on your account. |
     | 405 | `method_not_allowed` | The path exists but not for this HTTP method. Any path in this reference can return it for a method it does not list, except `HEAD`, which is answered like `GET` wherever `GET` exists. The `Allow` header lists the supported methods. |
@@ -165,8 +188,8 @@ info:
     | 409 | `campaign_not_cancellable` | The campaign is not a scheduled campaign that is still waiting; see `details.status`. |
     | 409 | `conflict` | The request conflicts with the resource's current state. |
     | 413 | `payload_too_large` | The request body is too large. |
-    | 415 | `unsupported_media_type` | The body is not in a supported format. |
-    | 422 | `validation_failed` | A field is invalid; see `fields`. |
+    | 415 | `unsupported_media_type` | The request has a body without a JSON `Content-Type`. Send `Content-Type: application/json`. |
+    | 422 | `validation_failed` | A field is invalid, or is not one the operation has; see `fields`. |
     | 422 | `unsupported_destination` | A recipient's country is not yet supported; see `details.supported_countries`. |
     | 422 | `invalid_sender_id` | `from` is not an active sender ID on your account. |
     | 422 | `no_valid_recipients` | None of the recipients could be used. |
@@ -184,9 +207,26 @@ info:
     `POST /messages/bulk` reports problems inside one item on that item
     instead of failing the whole request; see that endpoint.
 
+    ### Unknown fields
+    A request with a body field or query parameter that the operation does
+    not document is rejected with `422 validation_failed`, and `fields` names
+    each one. Nothing is ignored silently, so a misspelled `scheduled_at`
+    cannot send a message at once, and an unsupported filter cannot return
+    an unfiltered list. Send body fields in the body: in the query string of
+    a `POST` or `PATCH` they are rejected too. An unknown field inside an
+    item of `POST /messages/bulk` fails that item only.
+    `POST /campaigns/{id}/cancel` is the exception: it ignores any fields and
+    query parameters, though a body must still be valid JSON.
+
+    Blank values are not ignored either. A blank query parameter
+    (`?status=`) is rejected, and so is a blank string in `scheduled_at`,
+    `channel`, `unicode` or `save_contacts`: leave the field out, or send
+    `null`, for its default. In a contact, a blank `first_name`,
+    `last_name`, `email` or `address` clears the field, as `null` does.
+
     ## Idempotent sends
     `POST /messages` and `POST /messages/bulk` accept an `Idempotency-Key`
-    header (any unique string up to 255 characters, e.g. a UUID). Send the
+    header (a unique UTF-8 string up to 255 bytes, e.g. a UUID). Send the
     same key when retrying after a timeout or network error:
 
     - A retry with the same key and the same payload never sends or bills
@@ -206,7 +246,8 @@ info:
       the key and you may retry with the same key (after fixing the request,
       for a `4xx`). Every other response, including other `5xx`, is replayed
       for the lifetime of the key.
-    - Keys are scoped to your account and expire after 24 hours.
+    - Keys are case-sensitive, scoped to your account, and expire after 24
+      hours.
 
     ## Request IDs
     Every response carries an `X-Request-Id` header, including errors
@@ -226,7 +267,7 @@ info:
     ## Timestamps
     Every timestamp in a response (`created_at`, `scheduled_at`, `sent_at`,
     `delivered_at`, ...) is ISO 8601 in UTC with a `Z` suffix, e.g.
-    `2026-07-10T09:30:00Z`. Timestamps you send (`schedule_at`,
+    `2026-07-10T09:30:00Z`. Timestamps you send (`scheduled_at`,
     `from_date`, `to_date`) may use any offset.
 
     ## Pagination
@@ -268,7 +309,7 @@ info:
     authenticated carries `X-RateLimit-Limit` and `X-RateLimit-Remaining`
     for the bucket the request counted against (this includes `403
     account_inactive`). Responses to requests that did not authenticate
-    (`401`, and the failed-authentication `429` below) carry neither. Over
+    (`401`, and the `429` for failed authentication) carry neither. Over
     the limit, you get `429 rate_limited` with a `Retry-After` header
     (seconds) and `X-RateLimit-Reset` (the Unix time the bucket allows
     requests again).
@@ -310,9 +351,9 @@ info:
     event for a message reaching `sent`: its delivery report follows as
     `message.delivered` or `message.undelivered`. `message.*` events cover
     every message on your account, however it was sent. This list, and the
-    schemas below, cover only today's types; more will be added (see
-    "Compatibility"). Acknowledge an event of a type you do not know with a
-    `2xx` and ignore it.
+    event schemas of the `events` webhook, cover only today's types; more
+    will be added (see "Compatibility"). Acknowledge an event of a type you
+    do not know with a `2xx` and ignore it.
 
     ### Request body
     Every request is a batch: `{"events": [...]}` with 1 to 100 events, each
@@ -462,6 +503,37 @@ paths:
                 "body": "Hello!",
                 "client_ref": "order-1234"
               }'
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $result = $notify->messages->send([
+                'from' => 'MyBrand',
+                'to' => ['+94771234567', '+94712345678'],
+                'body' => 'Hello!',
+                'client_ref' => 'order-1234',
+            ], ['idempotency_key' => '6f1c2b9e-8d4a-4f3e-9b7a-2c5d1e0f3a41']);
+
+            echo $result->campaign()?->id(), "\n";
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            const result = await notify.messages.send(
+              {
+                from: 'MyBrand',
+                to: ['+94771234567', '+94712345678'],
+                body: 'Hello!',
+                client_ref: 'order-1234',
+              },
+              { idempotencyKey: '6f1c2b9e-8d4a-4f3e-9b7a-2c5d1e0f3a41' },
+            );
+
+            console.log(result.campaign.id);
       security:
         - bearerAuth: ['messages:send']
       summary: Send a message to one or more recipients
@@ -494,7 +566,7 @@ paths:
                   from: MyBrand
                   to: '+94771234567'
                   body: Hello!
-                  schedule_at: '2026-07-10T14:30:00+05:30'
+                  scheduled_at: '2026-07-10T14:30:00+05:30'
       responses:
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -542,6 +614,8 @@ paths:
                 $ref: '#/components/schemas/SendResult'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '402':
           $ref: '#/components/responses/InsufficientBalance'
         '409':
@@ -585,6 +659,26 @@ paths:
           source: |
             curl "https://api.notify.lk/v2/messages?status=delivered&per_page=20" \
               -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $messages = $notify->messages->list(['status' => 'delivered', 'per_page' => 20]);
+
+            foreach ($messages->autoPaginate() as $message) {
+                echo $message->id(), ' ', $message->to(), "\n";
+            }
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            for await (const message of notify.messages.list({ status: 'delivered', per_page: 20 })) {
+              console.log(message.id, message.to);
+            }
       security:
         - bearerAuth: ['messages:read']
       summary: List messages
@@ -674,6 +768,52 @@ paths:
                   }
                 ]
               }'
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $result = $notify->messages->sendBulk(['messages' => [
+                [
+                    'from' => 'MyBrand',
+                    'to' => '+94771234567',
+                    'body' => 'Your order 1234 has shipped.',
+                    'client_ref' => 'order-1234',
+                ],
+                [
+                    'from' => 'MyBrand',
+                    'to' => ['+94712345678', '+94763456789'],
+                    'body' => 'Your order 1235 is ready for pickup.',
+                    'client_ref' => 'order-1235',
+                ],
+            ]]);
+
+            echo count($result->accepted()), ' accepted, ', count($result->failed()), " failed\n";
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            const result = await notify.messages.sendBulk({
+              messages: [
+                {
+                  from: 'MyBrand',
+                  to: '+94771234567',
+                  body: 'Your order 1234 has shipped.',
+                  client_ref: 'order-1234',
+                },
+                {
+                  from: 'MyBrand',
+                  to: ['+94712345678', '+94763456789'],
+                  body: 'Your order 1235 is ready for pickup.',
+                  client_ref: 'order-1235',
+                },
+              ],
+            });
+
+            console.log(result.results.map((item) => item.status));
       security:
         - bearerAuth: ['messages:send']
       summary: Send multiple messages with different bodies in one request
@@ -688,8 +828,8 @@ paths:
         checked up front, and failing it rejects the whole request with `422
         validation_failed` before anything is sent: `messages` missing, not a
         list, empty or longer than 100 items; an item that is not an object;
-        more than 1000 recipients in total; or an invalid top-level field
-        (`schedule_at`). The items that pass their own checks are then
+        more than 1000 recipients in total; or an invalid or unknown top-level
+        field. The items that pass their own checks are then
         estimated against the account balance together; if they cannot be
         afforded the request fails with `402 insufficient_balance` before any
         item is submitted.
@@ -699,7 +839,8 @@ paths:
         that fails is reported as `status: failed` with an `error` (see
         `BulkItemResult.error.code`), and the other items are still sent:
 
-        - `validation_failed`: a field of the item is missing or invalid, a
+        - `validation_failed`: a field of the item is missing, invalid or
+          unknown (such as `scheduled_at`, which belongs at the top level), a
           recipient is not a valid E.164 number, or the body is too long,
           including once `[fname]` / `[lname]` are filled in. `error.fields`
           holds the messages, keyed by the field inside the item (e.g. `body`,
@@ -775,6 +916,8 @@ paths:
                           $ref: '#/components/schemas/BulkItemResult'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '402':
           $ref: '#/components/responses/BulkInsufficientBalance'
         '409':
@@ -792,6 +935,24 @@ paths:
           source: |
             curl https://api.notify.lk/v2/messages/msg_01JDQ3X7KB3M8T4ZP6R0N5EWAC \
               -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $message = $notify->messages->get('msg_01JDQ3X7KB3M8T4ZP6R0N5EWAC');
+
+            echo $message->status(), "\n";
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            const message = await notify.messages.get('msg_01JDQ3X7KB3M8T4ZP6R0N5EWAC');
+
+            console.log(message.status);
       security:
         - bearerAuth: ['messages:read']
       summary: Get one message
@@ -804,6 +965,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+        '422':
+          $ref: '#/components/responses/UnknownParameter'
         '500':
           $ref: '#/components/responses/ServerError'
         '200':
@@ -836,6 +999,26 @@ paths:
           source: |
             curl "https://api.notify.lk/v2/campaigns?status=scheduled" \
               -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $campaigns = $notify->campaigns->list(['status' => 'scheduled']);
+
+            foreach ($campaigns->autoPaginate() as $campaign) {
+                echo $campaign->id(), ' ', $campaign->scheduledAt()?->format(DATE_ATOM), "\n";
+            }
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            for await (const campaign of notify.campaigns.list({ status: 'scheduled' })) {
+              console.log(campaign.id, campaign.scheduled_at);
+            }
       security:
         - bearerAuth: ['messages:read']
       summary: List campaigns
@@ -850,7 +1033,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [scheduled, processing, queued, sent, failed, cancelled]
+            enum: [scheduled, processing, queued, completed, failed, cancelled]
         - name: client_ref
           in: query
           schema:
@@ -905,6 +1088,24 @@ paths:
           source: |
             curl https://api.notify.lk/v2/campaigns/cmp_01JDQ3X7K9V2M8T4ZP6R0N5EWA \
               -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $campaign = $notify->campaigns->get('cmp_01JDQ3X7K9V2M8T4ZP6R0N5EWA');
+
+            echo $campaign->delivered(), ' of ', $campaign->recipients(), " delivered\n";
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            const campaign = await notify.campaigns.get('cmp_01JDQ3X7K9V2M8T4ZP6R0N5EWA');
+
+            console.log(`${campaign.delivered} of ${campaign.recipients} delivered`);
       security:
         - bearerAuth: ['messages:read']
       summary: Get one campaign with aggregate counts
@@ -917,6 +1118,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+        '422':
+          $ref: '#/components/responses/UnknownParameter'
         '500':
           $ref: '#/components/responses/ServerError'
         '200':
@@ -949,18 +1152,40 @@ paths:
           source: |
             curl -X POST https://api.notify.lk/v2/campaigns/cmp_01JDQ3X7K9V2M8T4ZP6R0N5EWA/cancel \
               -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $campaign = $notify->campaigns->cancel('cmp_01JDQ3X7K9V2M8T4ZP6R0N5EWA');
+
+            echo $campaign->status(), "\n"; // cancelled
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            const campaign = await notify.campaigns.cancel('cmp_01JDQ3X7K9V2M8T4ZP6R0N5EWA');
+
+            console.log(campaign.status); // cancelled
       security:
         - bearerAuth: ['messages:send']
       summary: Cancel a scheduled campaign
       description: |
-        Cancels a campaign that is still waiting for its `schedule_at`. Its
+        Cancels a campaign that is still waiting for its `scheduled_at`. Its
         messages are never created or sent. Scheduled campaigns are billed
         only when they fire, so a cancelled campaign is never billed and
         nothing needs to be refunded.
 
+        No request body is required. One that is sent as valid JSON, such as
+        `null`, `""` or `[]`, is ignored, and so are any fields or query
+        parameters.
+
         Only a campaign with status `scheduled` can be cancelled. Any other
         campaign (one sent immediately, or a scheduled one that is being
-        processed, has been sent, failed or was already cancelled) gets `409
+        processed, has completed, failed or was already cancelled) gets `409
         campaign_not_cancellable`, with its current status in
         `details.status`. A campaign that has started is `processing` from
         that moment, even if its `scheduled_at` has not quite been reached. A
@@ -973,6 +1198,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '403':
           $ref: '#/components/responses/Forbidden'
         '413':
@@ -1013,6 +1240,26 @@ paths:
           source: |
             curl https://api.notify.lk/v2/account \
               -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $account = $notify->account->get();
+
+            echo $account->balance()?->amount(), ' ', $account->balance()?->unit(), "\n";
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            const account = await notify.account.get();
+
+            console.log(account.balance.amount, account.balance.unit);
+      security:
+        - bearerAuth: ['account:read']
       summary: Get the account and its balance
       responses:
         '401':
@@ -1021,6 +1268,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+        '422':
+          $ref: '#/components/responses/UnknownParameter'
         '500':
           $ref: '#/components/responses/ServerError'
         '200':
@@ -1051,6 +1300,26 @@ paths:
           source: |
             curl "https://api.notify.lk/v2/contacts?per_page=50" \
               -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $contacts = $notify->contacts->list(['per_page' => 50]);
+
+            foreach ($contacts->autoPaginate() as $contact) {
+                echo $contact->phoneNumber(), ' ', $contact->firstName(), "\n";
+            }
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            for await (const contact of notify.contacts.list({ per_page: 50 })) {
+              console.log(contact.phone_number, contact.first_name);
+            }
       security:
         - bearerAuth: ['contacts:read']
         - bearerAuth: ['contacts:write']
@@ -1109,6 +1378,36 @@ paths:
                 "email": "nimal@example.com",
                 "group_id": "grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ"
               }'
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $contact = $notify->contacts->create([
+                'phone_number' => '+94771234567',
+                'first_name' => 'Nimal',
+                'last_name' => 'Perera',
+                'email' => 'nimal@example.com',
+                'group_id' => 'grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ',
+            ]);
+
+            echo $contact->wasCreated() ? 'Created ' : 'Updated ', $contact->id(), "\n";
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            const contact = await notify.contacts.create({
+              phone_number: '+94771234567',
+              first_name: 'Nimal',
+              last_name: 'Perera',
+              email: 'nimal@example.com',
+              group_id: 'grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ',
+            });
+
+            console.log(contact.created ? 'Created' : 'Updated', contact.id);
       security:
         - bearerAuth: ['contacts:write']
       summary: Create (or upsert) a contact
@@ -1133,6 +1432,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '403':
           $ref: '#/components/responses/Forbidden'
         '413':
@@ -1186,6 +1487,24 @@ paths:
           source: |
             curl https://api.notify.lk/v2/contacts/ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ \
               -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $contact = $notify->contacts->get('ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ');
+
+            echo $contact->firstName(), ' ', $contact->phoneNumber(), "\n";
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            const contact = await notify.contacts.get('ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ');
+
+            console.log(contact.first_name, contact.phone_number);
       security:
         - bearerAuth: ['contacts:read']
         - bearerAuth: ['contacts:write']
@@ -1199,6 +1518,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+        '422':
+          $ref: '#/components/responses/UnknownParameter'
         '500':
           $ref: '#/components/responses/ServerError'
         '200':
@@ -1216,80 +1537,9 @@ paths:
                 $ref: '#/components/schemas/ContactEnvelope'
         '404':
           $ref: '#/components/responses/NotFound'
-    put:
-      tags: [Contacts]
-      operationId: updateContact
-      x-codeSamples:
-        - lang: Shell
-          label: curl
-          source: |
-            curl -X PUT https://api.notify.lk/v2/contacts/ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ \
-              -H "Authorization: Bearer $NOTIFY_API_TOKEN" \
-              -H "Content-Type: application/json" \
-              -d '{
-                "first_name": "Nimal",
-                "last_name": "Perera",
-                "email": "nimal@example.com",
-                "address": "12 Galle Road, Colombo 03"
-              }'
-      security:
-        - bearerAuth: ['contacts:write']
-      summary: Replace a contact
-      description: |
-        Full replace: `first_name`, `last_name`, `email` and `address` are all
-        set from the request, and any of them you leave out are cleared
-        (set to `null`). Use `PATCH` to change only some fields.
-
-        Two fields are exceptions to the full replace:
-
-        - `phone_number` is optional. When omitted the number is kept (it is
-          never cleared); when provided it must not collide with another
-          contact, including a deleted contact or a send recipient stored
-          outside the address book. To bring such a number back, create a
-          contact with it (`POST /contacts`) instead.
-        - `group_id` only adds the contact to that group. Its existing groups
-          are kept, and omitting `group_id` does not remove any group.
-      parameters:
-        - $ref: '#/components/parameters/ContactId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ContactRequest'
-      responses:
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '413':
-          $ref: '#/components/responses/PayloadTooLarge'
-        '429':
-          $ref: '#/components/responses/TooManyRequests'
-        '500':
-          $ref: '#/components/responses/ServerError'
-        '200':
-          description: The updated contact.
-          headers:
-            X-Request-Id:
-              $ref: '#/components/headers/XRequestId'
-            X-RateLimit-Limit:
-              $ref: '#/components/headers/XRateLimitLimit'
-            X-RateLimit-Remaining:
-              $ref: '#/components/headers/XRateLimitRemaining'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ContactEnvelope'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '422':
-          $ref: '#/components/responses/UnprocessableEntity'
     patch:
       tags: [Contacts]
-      operationId: patchContact
+      operationId: updateContact
       x-codeSamples:
         - lang: Shell
           label: curl
@@ -1300,9 +1550,31 @@ paths:
               -d '{
                 "email": "nimal.perera@example.com"
               }'
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $contact = $notify->contacts->update('ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ', [
+                'email' => 'nimal.perera@example.com',
+            ]);
+
+            echo $contact->email(), "\n";
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            const contact = await notify.contacts.update('ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ', {
+              email: 'nimal.perera@example.com',
+            });
+
+            console.log(contact.email);
       security:
         - bearerAuth: ['contacts:write']
-      summary: Partially update a contact
+      summary: Update a contact
       description: |
         Partial update: only the fields you send change; fields you leave out
         keep their stored values. Send `first_name`, `last_name`, `email` or
@@ -1326,6 +1598,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '403':
           $ref: '#/components/responses/Forbidden'
         '413':
@@ -1360,6 +1634,24 @@ paths:
           source: |
             curl -X DELETE https://api.notify.lk/v2/contacts/ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ \
               -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $deleted = $notify->contacts->delete('ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ');
+
+            echo 'Deleted ', $deleted->id(), "\n";
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            const result = await notify.contacts.delete('ct_01JDQ3X7KC8M2N5P6R0T4VWXYZ');
+
+            console.log('Deleted; X-Request-Id:', result.requestId);
       security:
         - bearerAuth: ['contacts:write']
       summary: Delete a contact
@@ -1372,6 +1664,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+        '422':
+          $ref: '#/components/responses/UnknownParameter'
         '500':
           $ref: '#/components/responses/ServerError'
         '204':
@@ -1396,6 +1690,26 @@ paths:
           source: |
             curl "https://api.notify.lk/v2/groups?per_page=50" \
               -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $groups = $notify->groups->list(['per_page' => 50]);
+
+            foreach ($groups->autoPaginate() as $group) {
+                echo $group->name(), ': ', $group->contactsCount(), "\n";
+            }
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            for await (const group of notify.groups.list({ per_page: 50 })) {
+              console.log(group.name, group.contacts_count);
+            }
       security:
         - bearerAuth: ['contacts:read']
         - bearerAuth: ['contacts:write']
@@ -1450,6 +1764,24 @@ paths:
               -d '{
                 "name": "Customers"
               }'
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $group = $notify->groups->create(['name' => 'Customers']);
+
+            echo $group->id(), "\n";
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            const group = await notify.groups.create({ name: 'Customers' });
+
+            console.log(group.id);
       security:
         - bearerAuth: ['contacts:write']
       summary: Create a group
@@ -1464,6 +1796,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '403':
           $ref: '#/components/responses/Forbidden'
         '413':
@@ -1504,6 +1838,24 @@ paths:
           source: |
             curl https://api.notify.lk/v2/groups/grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ \
               -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $group = $notify->groups->get('grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ');
+
+            echo $group->name(), ': ', $group->contactsCount(), "\n";
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            const group = await notify.groups.get('grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ');
+
+            console.log(group.name, group.contacts_count);
       security:
         - bearerAuth: ['contacts:read']
         - bearerAuth: ['contacts:write']
@@ -1517,6 +1869,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+        '422':
+          $ref: '#/components/responses/UnknownParameter'
         '500':
           $ref: '#/components/responses/ServerError'
         '200':
@@ -1534,63 +1888,9 @@ paths:
                 $ref: '#/components/schemas/GroupEnvelope'
         '404':
           $ref: '#/components/responses/NotFound'
-    put:
-      tags: [Groups]
-      operationId: updateGroup
-      x-codeSamples:
-        - lang: Shell
-          label: curl
-          source: |
-            curl -X PUT https://api.notify.lk/v2/groups/grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ \
-              -H "Authorization: Bearer $NOTIFY_API_TOKEN" \
-              -H "Content-Type: application/json" \
-              -d '{
-                "name": "VIP customers"
-              }'
-      security:
-        - bearerAuth: ['contacts:write']
-      summary: Rename a group
-      parameters:
-        - $ref: '#/components/parameters/GroupId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GroupRequest'
-      responses:
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '413':
-          $ref: '#/components/responses/PayloadTooLarge'
-        '429':
-          $ref: '#/components/responses/TooManyRequests'
-        '500':
-          $ref: '#/components/responses/ServerError'
-        '200':
-          description: The updated group.
-          headers:
-            X-Request-Id:
-              $ref: '#/components/headers/XRequestId'
-            X-RateLimit-Limit:
-              $ref: '#/components/headers/XRateLimitLimit'
-            X-RateLimit-Remaining:
-              $ref: '#/components/headers/XRateLimitRemaining'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GroupEnvelope'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '422':
-          $ref: '#/components/responses/UnprocessableEntity'
     patch:
       tags: [Groups]
-      operationId: patchGroup
+      operationId: updateGroup
       x-codeSamples:
         - lang: Shell
           label: curl
@@ -1601,12 +1901,28 @@ paths:
               -d '{
                 "name": "VIP customers"
               }'
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $group = $notify->groups->update('grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ', ['name' => 'VIP customers']);
+
+            echo $group->name(), "\n";
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            const group = await notify.groups.update('grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ', { name: 'VIP customers' });
+
+            console.log(group.name);
       security:
         - bearerAuth: ['contacts:write']
-      summary: Rename a group (same as PUT)
-      description: |
-        Behaves exactly like `PUT /groups/{id}`: a group has only `name`, so
-        `name` is required here too.
+      summary: Rename a group
+      description: A group has only `name`, so `name` is required.
       parameters:
         - $ref: '#/components/parameters/GroupId'
       requestBody:
@@ -1620,6 +1936,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '403':
           $ref: '#/components/responses/Forbidden'
         '413':
@@ -1654,6 +1972,24 @@ paths:
           source: |
             curl -X DELETE https://api.notify.lk/v2/groups/grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ \
               -H "Authorization: Bearer $NOTIFY_API_TOKEN"
+        - lang: PHP
+          label: PHP
+          source: |
+            $notify = new Notify\Client(getenv('NOTIFY_API_TOKEN'));
+
+            $deleted = $notify->groups->delete('grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ');
+
+            echo 'Deleted ', $deleted->id(), "\n";
+        - lang: JavaScript
+          label: Node.js
+          source: |
+            import { Notify } from 'notifylk';
+
+            const notify = new Notify({ token: process.env.NOTIFY_API_TOKEN });
+
+            const result = await notify.groups.delete('grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ');
+
+            console.log('Deleted; X-Request-Id:', result.requestId);
       security:
         - bearerAuth: ['contacts:write']
       summary: Delete a group (contacts are kept)
@@ -1666,6 +2002,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+        '422':
+          $ref: '#/components/responses/UnknownParameter'
         '500':
           $ref: '#/components/responses/ServerError'
         '204':
@@ -1842,9 +2180,10 @@ components:
         | `messages:send` | `POST /messages`, `POST /messages/bulk`, `POST /campaigns/{id}/cancel` |
         | `messages:read` | `GET /messages`, `GET /messages/{id}`, `GET /campaigns`, `GET /campaigns/{id}` |
         | `contacts:read` | `GET` on `/contacts` and `/groups` |
-        | `contacts:write` | Everything `contacts:read` grants, plus `POST`, `PUT`, `PATCH` and `DELETE` on `/contacts` and `/groups` |
+        | `contacts:write` | Everything `contacts:read` grants, plus `POST`, `PATCH` and `DELETE` on `/contacts` and `/groups` |
+        | `account:read` | `GET /account` |
 
-        `GET /account` works with any token. `contacts:write` includes
+        `contacts:write` includes
         `contacts:read`. `messages:send` does not include `messages:read`, so
         a token that sends and then polls delivery status needs both.
         `messages:send` covers the `sms` channel; channels added later may
@@ -1922,9 +2261,10 @@ components:
       in: header
       required: false
       description: |
-        A unique key for this send (e.g. a UUID). Retries with the same key
-        and payload return the original response instead of sending and
-        billing again. Keys are scoped to your account and kept for 24 hours.
+        A unique key for this send (e.g. a UUID). Use a non-empty UTF-8
+        string of at most 255 bytes. Retries with the same key and payload
+        return the original response instead of sending and billing again.
+        Keys are scoped to your account and kept for 24 hours.
       schema:
         type: string
         minLength: 1
@@ -1995,10 +2335,13 @@ components:
     BadRequest:
       description: |
         `invalid_json`: the request has a JSON `Content-Type` and a body that
-        cannot be parsed. It is rejected before validation, and before an
+        cannot be parsed or is not a JSON object. An empty array (`[]`) counts
+        as an empty body. Campaign cancellation uses no body and accepts any
+        valid JSON.
+        Invalid JSON is rejected before validation and before an
         `Idempotency-Key` is claimed. On the send endpoints, also
-        `invalid_idempotency_key`: the Idempotency-Key header is empty or
-        longer than 255 characters.
+        `invalid_idempotency_key`: the `Idempotency-Key` header is empty,
+        exceeds 255 bytes or contains invalid UTF-8.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
@@ -2022,7 +2365,7 @@ components:
               value:
                 error:
                   code: invalid_idempotency_key
-                  message: The Idempotency-Key header must be a non-empty string of at most 255 characters.
+                  message: The Idempotency-Key header must be a non-empty UTF-8 string of at most 255 bytes.
                   request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
                   doc_url: https://developer.notify.lk/v2/
     Forbidden:
@@ -2032,6 +2375,8 @@ components:
         behind the token yet.
         `insufficient_scope`: the token has none of the scopes in
         `details.required_scopes`; any one of them would allow the request.
+        `phone_not_verified`: on the send endpoints, the account is on the
+        free package and its phone number is not verified.
         `forbidden`: the token may not perform this action.
       headers:
         X-Request-Id:
@@ -2068,6 +2413,13 @@ components:
                   doc_url: https://developer.notify.lk/v2/
                   details:
                     required_scopes: ['messages:send']
+            phoneNotVerified:
+              value:
+                error:
+                  code: phone_not_verified
+                  message: The account's phone number is not verified. Verify it in the dashboard, then try again.
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
             forbidden:
               value:
                 error:
@@ -2088,6 +2440,29 @@ components:
             error:
               code: payload_too_large
               message: The request body is too large.
+              request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+              doc_url: https://developer.notify.lk/v2/
+    UnsupportedMediaType:
+      description: |
+        The request has a body without a JSON `Content-Type`, for example a
+        form-encoded one. It is rejected before validation and before an
+        `Idempotency-Key` is claimed. A request with no body needs no
+        `Content-Type`.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/XRateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/XRateLimitRemaining'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: unsupported_media_type
+              message: 'The request body must be JSON. Set the header Content-Type: application/json.'
               request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
               doc_url: https://developer.notify.lk/v2/
     TooManyRequests:
@@ -2154,7 +2529,7 @@ components:
         The structure of the bulk request is invalid, so nothing was sent:
         `messages` is missing, not a list, empty or too long; an item is not
         an object; the total recipient count is over the cap; or a top-level
-        field is invalid. Also `idempotency_key_reused`. Problems inside one
+        field is invalid or unknown. Also `idempotency_key_reused`. Problems inside one
         item are reported on that item in a `200` response instead.
       headers:
         X-Request-Id:
@@ -2363,6 +2738,30 @@ components:
               message: 'This HTTP method is not supported for this endpoint. Supported methods: GET, HEAD.'
               request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
               doc_url: https://developer.notify.lk/v2/
+    UnknownParameter:
+      description: |
+        `validation_failed`: the request has a query parameter or a body
+        field, and this operation takes none. `fields` names each one.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/XRateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/XRateLimitRemaining'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error:
+              code: validation_failed
+              message: The include query parameter is not supported here.
+              request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+              doc_url: https://developer.notify.lk/v2/
+              fields:
+                include:
+                  - The include query parameter is not supported here.
     UnprocessableEntity:
       description: |
         Validation failed, or a business rule rejected the request. `code` is
@@ -2398,6 +2797,16 @@ components:
                   fields:
                     to.0:
                       - The to.0 field must be a valid phone number in E.164 format (e.g. +94771234567).
+            unknownField:
+              value:
+                error:
+                  code: validation_failed
+                  message: The schedule_at field is not supported here.
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
+                  fields:
+                    schedule_at:
+                      - The schedule_at field is not supported here.
             unsupportedDestination:
               value:
                 error:
@@ -2466,6 +2875,7 @@ components:
                 - account_inactive
                 - api_access_not_enabled
                 - insufficient_scope
+                - phone_not_verified
                 - forbidden
                 - not_found
                 - method_not_allowed
@@ -2532,6 +2942,7 @@ components:
 
     SendMessageRequest:
       type: object
+      additionalProperties: false
       required: [from, to, body]
       properties:
         channel:
@@ -2542,7 +2953,7 @@ components:
           maxLength: 11
           description: An approved sender ID on your account. Case-sensitive.
         to:
-          description: One E.164 number, or a list of 1 to 1000 of them.
+          description: One E.164 number, or a list of 1 to 1000 of them. Repeated numbers are merged; see "Duplicate recipients".
           oneOf:
             - $ref: '#/components/schemas/Recipient'
             - type: array
@@ -2568,7 +2979,7 @@ components:
             `1` / `0` and `"1"` / `"0"` are accepted as `true` / `false`. Any
             other value, including the strings `"true"` and `"false"`, is
             rejected with `422 validation_failed`.
-        schedule_at:
+        scheduled_at:
           type: [string, 'null']
           format: date-time
           description: |
@@ -2588,14 +2999,15 @@ components:
 
     SendBulkRequest:
       type: object
+      additionalProperties: false
       required: [messages]
       properties:
-        schedule_at:
+        scheduled_at:
           type: [string, 'null']
           format: date-time
           description: |
             Applies to every item in the batch. Same rules as
-            `SendMessageRequest.schedule_at`: ISO 8601 with an explicit
+            `SendMessageRequest.scheduled_at`: ISO 8601 with an explicit
             offset, in the future and within the scheduling window (90 days
             ahead by default, configurable on the server). An invalid value
             rejects the whole request with `422 validation_failed`.
@@ -2607,6 +3019,7 @@ components:
           description: Up to 100 items; at most 1000 recipients in total per request.
           items:
             type: object
+            additionalProperties: false
             required: [from, to, body]
             properties:
               channel:
@@ -2616,7 +3029,7 @@ components:
                 minLength: 3
                 maxLength: 11
               to:
-                description: One E.164 number, or a list of 1 to 1000 of them (at most 1000 across all items).
+                description: One E.164 number, or a list of 1 to 1000 of them (at most 1000 across all items). Numbers repeated within an item are merged; see "Duplicate recipients".
                 oneOf:
                   - $ref: '#/components/schemas/Recipient'
                   - type: array
@@ -2660,6 +3073,7 @@ components:
     Recipient:
       type: string
       maxLength: 16
+      pattern: '^\+[1-9][0-9]{1,14}$'
       description: An E.164 phone number, e.g. `+94771234567`.
       examples: ['+94771234567']
 
@@ -2672,24 +3086,37 @@ components:
         your contacts. Segments, and the campaign's cost, are counted on the
         resolved text.
 
-        Maximum length: 1,377 characters as GSM, or 603 with `unicode: true`.
+        Maximum length: 1,377 characters as GSM, or 603 as unicode, whether
+        you set `unicode: true` or it was detected (see `unicode`).
         For a promotional sender ID the limit is lower by that sender ID's
         promotional padding; the `422` message states the limit that
-        applied. Length is counted in UTF-16 code units (an emoji counts as
+        applied (for a body over 1,377 characters, the GSM and unicode
+        limits). Length is counted in UTF-16 code units (an emoji counts as
         two). As GSM, each of `{ } [ ] | \ ^ ~` counts as two characters. The
         limit is checked on the text as typed and again once `[fname]` /
         `[lname]` are filled in for each recipient.
 
     UnicodeFlag:
       type: [boolean, 'null']
-      default: false
       description: |
-        SMS only. Send and bill the message as unicode (default `false`; `null` means
-        the default). The encoding is never inferred from the body or from
-        the names that `[fname]` / `[lname]` fill in. Set it to `true` for
-        Sinhala, Tamil or other non-GSM text: without it, the message is sent
-        and billed as GSM and may arrive garbled. With `true`, the unicode
-        segment rate and length limit apply.
+        SMS only. Whether to send and bill the message as unicode. Leave it
+        out (or send `null`) to have it detected from `body`: a body with any
+        character that cannot be sent as GSM, such as Sinhala, Tamil, an
+        emoji or `€`, is sent as unicode, and any other body as GSM. Curly
+        quotes (`’`), long dashes and tabs, common in text pasted from a word
+        processor, need unicode too, which shortens a segment from 160 to 70
+        characters. The `unicode` field of the campaign and its messages says which was used.
+
+        An explicit value is always honoured. With `true`, the unicode
+        segment rate and length limit apply, whatever the body holds. With
+        `false`, the message is sent and billed as GSM, and each character
+        GSM cannot carry arrives as `?`.
+
+        Detection looks at `body` as you send it, not at the names that
+        `[fname]` / `[lname]` fill in, so that one contact's name never
+        changes what the whole campaign costs. If your contacts have names in
+        Sinhala, Tamil or another non-GSM script and the body itself is GSM,
+        set `unicode: true`, or those names arrive as `?`.
 
         `1` / `0` and `"1"` / `"0"` are accepted as `true` / `false`. Any
         other value, including the strings `"true"` and `"false"`, is rejected
@@ -2737,8 +3164,8 @@ components:
             code:
               type: string
               description: |
-                - `validation_failed`: a field of the item is invalid, a
-                  recipient is not E.164, or the body is too long (also once
+                - `validation_failed`: a field of the item is invalid or
+                  unknown, a recipient is not E.164, or the body is too long (also once
                   personalised). See `fields`.
                 - `invalid_sender_id`: `from` is not an active sender ID on
                   your account.
@@ -2811,11 +3238,11 @@ components:
         from:
           type: string
         body:
-          type: string
-          description: The resolved text sent to this recipient (shortcodes replaced).
+          type: [string, 'null']
+          description: The resolved text sent to this recipient (shortcodes replaced). Always set for `sms`; it may be `null` on channels added later.
         unicode:
           type: [boolean, 'null']
-          description: SMS only (`null` on other channels). Whether this message was sent as unicode. Always the request's `unicode` flag.
+          description: SMS only (`null` on other channels). Whether this message is sent as unicode, as the request's `unicode` flag says or, without one, as detected from the campaign's `body`. Names filled into this message's `body` do not change it; see `unicode` on `POST /messages`.
         segments:
           $ref: '#/components/schemas/Segments'
         status:
@@ -2913,12 +3340,13 @@ components:
           $ref: '#/components/schemas/Channel'
         status:
           type: string
-          enum: [scheduled, processing, queued, sent, failed, cancelled]
+          enum: [scheduled, processing, queued, completed, failed, cancelled]
           description: |
             `scheduled`: waiting for `scheduled_at`; can be cancelled.
             `processing`: being prepared. `queued`: some messages are still
-            `queued`. `sent`: no message is `queued` any more; each was
-            accepted by the operator or `failed`.
+            `queued`. `completed`: no message is `queued` any more; each was
+            accepted by the operator or `failed`. Delivery reports can still
+            arrive after it.
             `failed`: not sent, see `failure_reason`. `cancelled`: cancelled
             before it was scheduled to send. New statuses may be added; see
             "Compatibility".
@@ -2929,7 +3357,8 @@ components:
         from:
           type: string
         body:
-          type: string
+          type: [string, 'null']
+          description: The text as submitted, before shortcodes are replaced. Always set for `sms`; it may be `null` on channels added later.
         unicode:
           type: [boolean, 'null']
           description: SMS only (`null` on other channels). Whether the campaign is sent as unicode.
@@ -3010,11 +3439,13 @@ components:
 
     ContactRequest:
       type: object
+      additionalProperties: false
       properties:
         phone_number:
           type: [string, 'null']
           maxLength: 16
-          description: E.164, e.g. `+94771234567`. Required on `POST`; optional on `PUT` and `PATCH`, where omitting it or sending `null` keeps the number.
+          pattern: '^\+[1-9][0-9]{1,14}$'
+          description: E.164, e.g. `+94771234567`. Required on `POST`; optional on `PATCH`, where omitting it or sending `null` keeps the number.
           examples: ['+94771234567']
         first_name:
           type: [string, 'null']
@@ -3040,6 +3471,7 @@ components:
 
     ContactCreateRequest:
       description: The body of `POST /contacts`. The same fields as `ContactRequest`, with `phone_number` required.
+      unevaluatedProperties: false
       allOf:
         - $ref: '#/components/schemas/ContactRequest'
         - type: object
@@ -3083,6 +3515,7 @@ components:
 
     GroupRequest:
       type: object
+      additionalProperties: false
       required: [name]
       properties:
         name:

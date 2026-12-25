@@ -13,7 +13,8 @@ enum CampaignStatus: string
     case Scheduled = 'scheduled';
     case Processing = 'processing';
     case Queued = 'queued';
-    case Sent = 'sent';
+    /** No message is queued any more. Some or all may have failed, and delivery reports can still arrive. */
+    case Completed = 'completed';
     case Failed = 'failed';
     case Cancelled = 'cancelled';
 }

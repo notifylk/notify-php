@@ -29,7 +29,7 @@ final class Messages extends AbstractResource
      * The request carries an `Idempotency-Key`: `$options['idempotency_key']`
      * when given, otherwise a new UUID v4. Every automatic retry of the call
      * reuses it, so a retried send is never sent or billed twice. With
-     * `schedule_at` the API answers `202` and the result has no messages yet.
+     * `scheduled_at` the API answers `202` and the result has no messages yet.
      *
      * @param array{
      *     from: string,
@@ -38,10 +38,11 @@ final class Messages extends AbstractResource
      *     channel?: Channel|string|null,
      *     unicode?: bool|null,
      *     save_contacts?: bool|null,
-     *     schedule_at?: \DateTimeInterface|string|null,
+     *     scheduled_at?: \DateTimeInterface|string|null,
      *     client_ref?: string|null,
-     * } $params the request body, keyed by the API's field names. `schedule_at`
+     * } $params the request body, keyed by the API's field names. `scheduled_at`
      *          takes a DateTimeInterface (sent as ISO 8601 with its offset) or a string.
+     *          Leave `unicode` out to have the encoding detected from `body`.
      * @param array{idempotency_key?: string} $options
      *
      * @throws ApiException              on an error response, or ApiConnectionException when no response arrived
@@ -78,7 +79,7 @@ final class Messages extends AbstractResource
      *         save_contacts?: bool|null,
      *         client_ref?: string|null,
      *     }>,
-     *     schedule_at?: \DateTimeInterface|string|null,
+     *     scheduled_at?: \DateTimeInterface|string|null,
      * } $params the request body, keyed by the API's field names
      * @param array{idempotency_key?: string} $options
      *

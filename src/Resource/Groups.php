@@ -60,7 +60,7 @@ final class Groups extends AbstractResource
     }
 
     /**
-     * Renames a group (`PUT /groups/{id}`, operation `updateGroup`).
+     * Renames a group (`PATCH /groups/{id}`, operation `updateGroup`).
      *
      * @param string              $id     the group id (`grp_...`)
      * @param array{name: string} $params the request body, keyed by the API's field names
@@ -69,23 +69,6 @@ final class Groups extends AbstractResource
      * @throws \InvalidArgumentException for an empty id
      */
     public function update(string $id, array $params): Group
-    {
-        $response = $this->transport->request('PUT', self::path('/groups/%s', $id), json: self::params($params));
-
-        return Group::fromArray(self::data($response), $response->requestId());
-    }
-
-    /**
-     * Renames a group (`PATCH /groups/{id}`, operation `patchGroup`). The same
-     * as update(): a group has only `name`, so it is required here too.
-     *
-     * @param string              $id     the group id (`grp_...`)
-     * @param array{name: string} $params the request body, keyed by the API's field names
-     *
-     * @throws ApiException              on an error response
-     * @throws \InvalidArgumentException for an empty id
-     */
-    public function patch(string $id, array $params): Group
     {
         $response = $this->transport->request('PATCH', self::path('/groups/%s', $id), json: self::params($params));
 

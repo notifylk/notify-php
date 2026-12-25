@@ -83,7 +83,6 @@ final class RetryTest extends ApiTestCase
         yield 'GET' => ['GET', false];
         yield 'send' => ['POST', true];
         yield 'other POST' => ['POST', false];
-        yield 'PUT' => ['PUT', false];
         yield 'PATCH' => ['PATCH', false];
         yield 'DELETE' => ['DELETE', false];
     }

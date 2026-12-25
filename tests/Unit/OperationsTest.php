@@ -44,13 +44,11 @@ final class OperationsTest extends ApiTestCase
         'createContact' => ['contacts', 'create', Contact::class],
         'getContact' => ['contacts', 'get', Contact::class],
         'updateContact' => ['contacts', 'update', Contact::class],
-        'patchContact' => ['contacts', 'patch', Contact::class],
         'deleteContact' => ['contacts', 'delete', Deleted::class],
         'listGroups' => ['groups', 'list', Group::class],
         'createGroup' => ['groups', 'create', Group::class],
         'getGroup' => ['groups', 'get', Group::class],
         'updateGroup' => ['groups', 'update', Group::class],
-        'patchGroup' => ['groups', 'patch', Group::class],
         'deleteGroup' => ['groups', 'delete', Deleted::class],
     ];
 
