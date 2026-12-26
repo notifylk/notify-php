@@ -1,0 +1,11 @@
+parameters:
+    level: max
+    phpVersion:
+        min: 80100
+        max: 80599
+    paths:
+        - src
+        - tests
+    # The SDK validates option arrays at runtime because PHPDoc types are not
+    # enforced for callers; PHPStan should not call those checks redundant.
+    treatPhpDocTypesAsCertain: false

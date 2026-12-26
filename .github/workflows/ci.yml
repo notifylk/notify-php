@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [master, next, 1.x]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (PHP ${{ matrix.php }}${{ matrix.dependencies == 'lowest' && ', lowest deps' || '' }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.1', '8.2', '8.3', '8.4', '8.5']
+        dependencies: [highest]
+        include:
+          - php: '8.1'
+            dependencies: lowest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: curl
+          coverage: none
+
+      - name: Install dependencies
+        run: composer update --no-interaction --no-progress --prefer-dist ${{ matrix.dependencies == 'lowest' && '--prefer-lowest' || '' }}
+
+      - name: Run tests
+        run: vendor/bin/phpunit
+
+      - name: PHPStan (lowest dependencies)
+        if: matrix.dependencies == 'lowest'
+        run: vendor/bin/phpstan analyse --memory-limit=1G --no-progress
+
+  consumer:
+    name: Consumer install (discovery plugin not allowed, no HTTP client)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sdk
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.1'
+          extensions: curl
+          coverage: none
+
+      - name: Install the SDK into a fresh project
+        run: |
+          mkdir consumer
+          cd consumer
+          echo '{"name": "acme/consumer", "require": {}}' > composer.json
+          composer config allow-plugins.php-http/discovery false
+          composer config repositories.sdk '{"type": "path", "url": "../sdk", "options": {"symlink": false, "versions": {"notifylk/notify-php": "2.0.x-dev"}}}'
+          composer require --no-interaction --no-progress notifylk/notify-php:2.0.x-dev
+
+      - name: Construct a client
+        working-directory: consumer
+        run: php ../sdk/tests/Consumer/check.php vendor/autoload.php
+
+  static:
+    name: PHPStan and code style
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      - name: Validate composer.json
+        run: composer validate --strict
+
+      - name: Install dependencies
+        run: composer update --no-interaction --no-progress --prefer-dist
+
+      - name: PHPStan
+        run: vendor/bin/phpstan analyse --memory-limit=1G --no-progress
+
+      - name: Code style
+        run: vendor/bin/php-cs-fixer check --diff
