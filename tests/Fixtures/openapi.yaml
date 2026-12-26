@@ -70,7 +70,7 @@ info:
     ## Phone numbers
     All phone numbers are E.164 formatted (`+94771234567`), in requests and
     responses: a `+` and digits only, without spaces, dashes or brackets.
-    Send the exact international form (`+94713221553` for a Sri Lankan number).
+    Send the exact international form (`+94771234567` for a Sri Lankan number).
     Surrounding whitespace and a domestic trunk prefix after `+94` are rejected.
     Numbers from countries not yet supported for delivery are
     rejected with an `unsupported_destination` error — check
