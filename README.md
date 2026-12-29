@@ -199,8 +199,8 @@ Every API error is a `Notify\Exception\ApiException`, or one of its subclasses b
 | Exception | When |
 | --- | --- |
 | `AuthenticationException` | `401`: the token is missing, wrong, revoked or expired. |
-| `PermissionException` | `403`: the account is inactive, API access is not enabled, the token lacks a scope, or it may not use the sender ID. |
-| `NotFoundException` | `404`: no such resource on your account. |
+| `PermissionException` | `403`: the account is inactive, its phone number is not verified, API access is not enabled, the token lacks a scope, or it may not use the sender ID. |
+| `NotFoundException` | `404`: no such resource on your account, or a message or campaign of a sender ID the token may not use. |
 | `ValidationException` | `422`: the request is invalid, or has a field or filter the API does not know. `fields()` has the errors per field. |
 | `InsufficientBalanceException` | `402`: not enough credit. Nothing was sent or billed. |
 | `RateLimitException` | `429`, after the retries. `retryAfter()` is the number of seconds to wait. |
@@ -243,7 +243,7 @@ The SDK retries the failures that are safe to retry, up to `max_retries` times (
 | Other `5xx` | retried | not retried | not retried |
 | Other `4xx` | not retried | not retried | not retried |
 
-**Sends are idempotent.** `send` and `sendBulk` carry an `Idempotency-Key`: a new UUID v4 for each call, reused on every retry of that call. A retry with the same key and the same request never sends or bills again: the API returns the original response (same status, body and `X-Request-Id`) with `isReplayed()` true. Keys are scoped to your account and kept for 24 hours. Reusing a key for a different request is rejected (`IdempotencyException`, code `idempotency_key_reused`): a new request needs a new key.
+**Sends are idempotent.** `send` and `sendBulk` carry an `Idempotency-Key`: a new UUID v4 for each call, reused on every retry of that call. A retry with the same key and the same request never sends or bills again: the API returns the original response (same status, body and `X-Request-Id`) with `isReplayed()` true, or a `403` if the token may no longer use its sender ID. Keys are scoped to your account and kept for 24 hours. Reusing a key for a different request is rejected (`IdempotencyException`, code `idempotency_key_reused`): a new request needs a new key.
 
 When a send still fails after the SDK's retries, the exception's `idempotencyKey()` is the key it used. What to do next depends on the failure:
 
@@ -251,6 +251,7 @@ When a send still fails after the SDK's retries, the exception's `idempotencyKey
 | --- | --- | --- |
 | `ApiConnectionException` (no response) | Unknown | Resend the same request with the **same key**, now or later from a queue. It either returns the original result or sends once. |
 | `ServerException` with status `503` | No | Resend with the **same key** after `retryAfter()` seconds. |
+| `PermissionException`, code `sender_id_not_allowed`, when resending with an earlier key | Not by this attempt, but the earlier one may have been | Resend with the **same key** and a token that may use the sender ID, or check `messages->list(['client_ref' => ...])` with such a token. **Do not** switch to a new key before you know. |
 | `RateLimitException`, `InsufficientBalanceException`, other `4xx` | No | Fix the cause, then resend; the same key works. |
 | `IdempotencyException`, code `idempotency_key_in_progress` | The first attempt is still running | Wait and resend with the same key (the SDK already retried it). |
 | `IdempotencyException`, code `idempotency_key_interrupted` | Partly: `details()['campaign_ids']` lists the campaigns it created | Check those campaigns and send anything missing with a **new key**. When `campaign_ids` is absent, check `messages->list(['client_ref' => ...])`. |
