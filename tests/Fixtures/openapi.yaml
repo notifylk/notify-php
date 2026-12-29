@@ -92,8 +92,8 @@ info:
     - An unknown number becomes a new contact. With `save_contacts: false` it
       is stored outside the address book instead: it is not listed by the
       contacts API, in groups or exports, and "send to all" skips it.
-    - An existing contact is used as it is. Its names and groups are not
-      changed.
+    - An existing contact is used as it is. Its names are not changed, and
+      neither are its groups unless you pass `save_to_group_id`.
     - A deleted contact is restored, as the dashboard does. It rejoins the
       address book, or with `save_contacts: false` it is restored outside
       it. Its names are kept; the groups it left when deleted are not.
@@ -102,12 +102,20 @@ info:
       or through `POST /contacts`. Another `save_contacts: false` send keeps
       it out.
 
+    To also add every recipient to one of your groups, pass its id in
+    `save_to_group_id`. They join when the request is made, also for a
+    scheduled send, and stay in the groups they are already in. It does not
+    send to the group's other members, and cannot be combined with
+    `save_contacts: false`.
+
     `[fname]` / `[lname]` use the names on the recipient's contact in every
     case, including a restored one.
 
     Recipients are added to the address book before the send is billed. A
     send refused with `402 insufficient_balance` or `503` sends and bills
-    nothing, but the contacts it created or restored are kept.
+    nothing, but the contacts it created or restored are kept, and so are
+    the ones it added to a group. A bulk request refused as a whole with
+    `402` saves nothing.
 
     ## Statuses
     Message: `queued` → `sent` → `delivered`, or one of the terminal failure
@@ -180,8 +188,9 @@ info:
     | 403 | `api_access_not_enabled` | API v2 is not enabled for the account behind the token yet. |
     | 403 | `insufficient_scope` | The token lacks the scope this operation needs; see `details.required_scopes` (any one of them is enough). |
     | 403 | `phone_not_verified` | The account is on the free package and its phone number is not verified, so it cannot send. Verify the number in the dashboard. |
+    | 403 | `sender_id_not_allowed` | The token is limited to selected sender IDs, and `from` is on your account but not one of them. Also when an `Idempotency-Key` belongs to a request that used such a sender ID. |
     | 403 | `forbidden` | The token may not perform this action. |
-    | 404 | `not_found` | Unknown path, or a resource that does not exist on your account. |
+    | 404 | `not_found` | Unknown path, or a resource that does not exist on your account. Also a message or campaign of a sender ID the token may not use. |
     | 405 | `method_not_allowed` | The path exists but not for this HTTP method. Any path in this reference can return it for a method it does not list, except `HEAD`, which is answered like `GET` wherever `GET` exists. The `Allow` header lists the supported methods. |
     | 409 | `idempotency_key_in_progress` | An earlier request with the same `Idempotency-Key` is still running. |
     | 409 | `idempotency_key_interrupted` | An earlier request with the same `Idempotency-Key` was interrupted after it started and its response was lost; see `details.campaign_ids` for the campaigns it created. Send anything missing with a new key. |
@@ -220,9 +229,10 @@ info:
 
     Blank values are not ignored either. A blank query parameter
     (`?status=`) is rejected, and so is a blank string in `scheduled_at`,
-    `channel`, `unicode` or `save_contacts`: leave the field out, or send
-    `null`, for its default. In a contact, a blank `first_name`,
-    `last_name`, `email` or `address` clears the field, as `null` does.
+    `channel`, `unicode`, `save_contacts` or `save_to_group_id`: leave the
+    field out, or send `null`, for its default. In a contact, a blank
+    `first_name`, `last_name`, `email` or `address` clears the field, as
+    `null` does.
 
     ## Idempotent sends
     `POST /messages` and `POST /messages/bulk` accept an `Idempotency-Key`
@@ -248,6 +258,10 @@ info:
       for the lifetime of the key.
     - Keys are case-sensitive, scoped to your account, and expire after 24
       hours.
+    - A token limited to selected sender IDs is refused with `403
+      sender_id_not_allowed` when the original request used a sender ID the
+      token may not use, for example because the token was limited in between
+      or another token sent the request. Nothing is sent, and the key is kept.
 
     ## Request IDs
     Every response carries an `X-Request-Id` header, including errors
@@ -285,7 +299,8 @@ info:
     `cmp_01JDQ3X7K9V2M8T4ZP6R0N5EWA`. Store and compare them as whole
     strings; don't parse them or rely on their order. In a path, an id with
     the wrong prefix or one that is not on your account gets
-    `404 not_found`.
+    `404 not_found`, as does a message or campaign of a sender ID the token
+    may not use.
 
     ## Created resources
     `201 Created` responses carry a `Location` header with the absolute URL
@@ -350,7 +365,8 @@ info:
     subscribed to; a new endpoint is subscribed to all of them. There is no
     event for a message reaching `sent`: its delivery report follows as
     `message.delivered` or `message.undelivered`. `message.*` events cover
-    every message on your account, however it was sent. This list, and the
+    every message on your account, whatever its sender ID and however it was
+    sent. This list, and the
     event schemas of the `events` webhook, cover only today's types; more
     will be added (see "Compatibility"). Acknowledge an event of a type you
     do not know with a `2xx` and ignore it.
@@ -693,7 +709,8 @@ paths:
           description: |
             Only the messages of this campaign: its `id` as returned in
             `campaign.id` (`cmp_…`). Any other value is rejected with `422`;
-            an id that is not one of your campaigns lists nothing.
+            an id that is not one of your campaigns, or one of a sender ID the
+            token may not use, lists nothing.
           schema:
             $ref: '#/components/schemas/CampaignId'
         - name: client_ref
@@ -847,6 +864,8 @@ paths:
           `to.1`).
         - `invalid_sender_id`: `from` is not an active sender ID on your
           account.
+        - `sender_id_not_allowed`: the token is limited to selected sender
+          IDs, and `from` is not one of them.
         - `unsupported_destination`: a recipient is in a country not yet
           supported (see `error.details.supported_countries`).
         - `insufficient_balance`: the balance ran out by the time this item
@@ -2186,11 +2205,46 @@ components:
         `contacts:write` includes
         `contacts:read`. `messages:send` does not include `messages:read`, so
         a token that sends and then polls delivery status needs both.
+        `messages:send` is also enough to save a send's recipients as contacts
+        and add them to a group (see "Address book").
         `messages:send` covers the `sms` channel; channels added later may
         need an additional scope. A
         request the token's scopes don't cover gets `403 insufficient_scope`;
         `details.required_scopes` lists the scopes that would allow it (any
         one of them is enough).
+
+        **Sender IDs.** A token can use every sender ID on the account unless
+        it is limited to selected ones, when it is created or later. The limit
+        applies on top of the scopes:
+
+        - **Sending** from another sender ID gets `403 sender_id_not_allowed`.
+          In `POST /messages/bulk` only that item fails. A `from` that is not
+          an active sender ID on the account is `422 invalid_sender_id`, as
+          for any token.
+        - **Reading** leaves out the messages and campaigns of other sender
+          IDs: they are not listed, and one requested by id gets
+          `404 not_found`.
+        - **Cancelling** a campaign of another sender ID gets
+          `404 not_found`.
+
+        The shared demo sender ID is allowed only when it is selected. A
+        change to a token's sender IDs applies from its next request. A sender
+        ID that is deactivated or withdrawn can no longer be used to send,
+        whatever the token allows; the token does not get another in its place.
+
+        The limit reduces what a leaked token or a misconfigured app can do.
+        It does not separate tenants, and does not cover:
+
+        - **Contacts and groups:** a token with those scopes can use all of
+          the account's.
+        - **Balance:** it is shared, so a limited token can still spend all
+          of it.
+        - **Webhooks:** the account's endpoint gets events for every sender
+          ID.
+        - **Scheduled campaigns** already submitted still go out if the token
+          is limited or revoked later.
+
+        To keep separate clients apart, use a separate account for each.
 
         **Expiry.** A token can be created with an expiry (30 days, 90 days
         or 1 year) or without one. An expired token gets `401
@@ -2264,7 +2318,9 @@ components:
         A unique key for this send (e.g. a UUID). Use a non-empty UTF-8
         string of at most 255 bytes. Retries with the same key and payload
         return the original response instead of sending and billing again.
-        Keys are scoped to your account and kept for 24 hours.
+        Keys are scoped to your account and kept for 24 hours. A token limited
+        to selected sender IDs gets `403 sender_id_not_allowed` for a key
+        whose original request used another one.
       schema:
         type: string
         minLength: 1
@@ -2377,6 +2433,10 @@ components:
         `details.required_scopes`; any one of them would allow the request.
         `phone_not_verified`: on the send endpoints, the account is on the
         free package and its phone number is not verified.
+        `sender_id_not_allowed`: on the send endpoints, the token is limited
+        to selected sender IDs and `from` is not one of them, or the
+        `Idempotency-Key` belongs to a request that used a sender ID the
+        token may not use.
         `forbidden`: the token may not perform this action.
       headers:
         X-Request-Id:
@@ -2418,6 +2478,13 @@ components:
                 error:
                   code: phone_not_verified
                   message: The account's phone number is not verified. Verify it in the dashboard, then try again.
+                  request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
+                  doc_url: https://developer.notify.lk/v2/
+            senderIdNotAllowed:
+              value:
+                error:
+                  code: sender_id_not_allowed
+                  message: This API token is not allowed to use the sender ID 'MyBrand'.
                   request_id: 01a1bc72-a77a-7307-ad47-895ae96b51e4
                   doc_url: https://developer.notify.lk/v2/
             forbidden:
@@ -2876,6 +2943,7 @@ components:
                 - api_access_not_enabled
                 - insufficient_scope
                 - phone_not_verified
+                - sender_id_not_allowed
                 - forbidden
                 - not_found
                 - method_not_allowed
@@ -2951,7 +3019,7 @@ components:
           type: string
           minLength: 3
           maxLength: 11
-          description: An approved sender ID on your account. Case-sensitive.
+          description: An approved sender ID on your account that the token may use. Case-sensitive.
         to:
           description: One E.164 number, or a list of 1 to 1000 of them. Repeated numbers are merged; see "Duplicate recipients".
           oneOf:
@@ -2973,12 +3041,21 @@ components:
             means the default). With `false`, new numbers are kept out of
             contacts, groups and "send to all", and numbers already kept out
             stay out. Deleted contacts are restored, outside the address book
-            with `false`. Sending never adds contacts to a group. See
-            "Address book".
+            with `false`. See "Address book".
 
             `1` / `0` and `"1"` / `"0"` are accepted as `true` / `false`. Any
             other value, including the strings `"true"` and `"false"`, is
             rejected with `422 validation_failed`.
+        save_to_group_id:
+          type: [string, 'null']
+          pattern: '^grp_[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$'
+          description: |
+            Adds every recipient to this group (existing groups are kept).
+            The group's `id` as returned (`grp_…`). It does not send to the
+            group's other members. Any other value, a group that is not on
+            your account, or `save_contacts: false` in the same message is
+            rejected with `422 validation_failed`. See "Address book".
+          examples: ['grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ']
         scheduled_at:
           type: [string, 'null']
           format: date-time
@@ -3049,6 +3126,13 @@ components:
                   accepted values), set per item like `unicode`. When the same
                   number is in several items, it is saved to the address book
                   if any of them has `save_contacts: true`, whatever the order.
+              save_to_group_id:
+                type: [string, 'null']
+                pattern: '^grp_[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$'
+                description: |
+                  Same as `save_to_group_id` on `POST /messages`, set per
+                  item. An invalid value fails that item only.
+                examples: ['grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ']
               client_ref:
                 type: [string, 'null']
                 maxLength: 64
@@ -3169,6 +3253,8 @@ components:
                   personalised). See `fields`.
                 - `invalid_sender_id`: `from` is not an active sender ID on
                   your account.
+                - `sender_id_not_allowed`: the token is limited to selected
+                  sender IDs, and `from` is not one of them.
                 - `unsupported_destination`: a recipient's country is not yet
                   supported. See `details.supported_countries`.
                 - `insufficient_balance`: the balance ran out before this item.
@@ -3182,6 +3268,7 @@ components:
               enum:
                 - validation_failed
                 - invalid_sender_id
+                - sender_id_not_allowed
                 - unsupported_destination
                 - insufficient_balance
                 - no_valid_recipients
