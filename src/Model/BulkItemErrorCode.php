@@ -12,6 +12,7 @@ enum BulkItemErrorCode: string
 {
     case ValidationFailed = 'validation_failed';
     case InvalidSenderId = 'invalid_sender_id';
+    case SenderIdNotAllowed = 'sender_id_not_allowed';
     case UnsupportedDestination = 'unsupported_destination';
     case InsufficientBalance = 'insufficient_balance';
     case NoValidRecipients = 'no_valid_recipients';

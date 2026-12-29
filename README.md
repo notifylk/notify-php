@@ -131,7 +131,20 @@ $notify->campaigns->cancel($result->campaign()?->id());
 
 ## Contacts and groups
 
-Sending adds new recipients to your contacts unless you pass `'save_contacts' => false`. You can also manage contacts and groups directly:
+Sending adds new recipients to your contacts unless you pass `'save_contacts' => false`. To also add every recipient to one of your groups, pass the group's id as `save_to_group_id`, on a send or on each item of a bulk send:
+
+```php
+$notify->messages->send([
+    'from' => 'MyBrand',
+    'to' => ['+94771234567', '+94712345678'],
+    'body' => 'Thanks for joining!',
+    'save_to_group_id' => 'grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ',
+]);
+```
+
+Only the numbers in `to` get the message: it is not sent to the group's other members. `save_to_group_id` cannot be combined with `'save_contacts' => false`.
+
+You can also manage contacts and groups directly:
 
 ```php
 $group = $notify->groups->create(['name' => 'Customers']);
@@ -186,7 +199,7 @@ Every API error is a `Notify\Exception\ApiException`, or one of its subclasses b
 | Exception | When |
 | --- | --- |
 | `AuthenticationException` | `401`: the token is missing, wrong, revoked or expired. |
-| `PermissionException` | `403`: the account is inactive, API access is not enabled, or the token lacks a scope. |
+| `PermissionException` | `403`: the account is inactive, API access is not enabled, the token lacks a scope, or it may not use the sender ID. |
 | `NotFoundException` | `404`: no such resource on your account. |
 | `ValidationException` | `422`: the request is invalid, or has a field or filter the API does not know. `fields()` has the errors per field. |
 | `InsufficientBalanceException` | `402`: not enough credit. Nothing was sent or billed. |

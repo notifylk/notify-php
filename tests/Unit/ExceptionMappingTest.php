@@ -34,6 +34,8 @@ final class ExceptionMappingTest extends ApiTestCase
         yield 'account_inactive' => [403, 'account_inactive', PermissionException::class];
         yield 'api_access_not_enabled' => [403, 'api_access_not_enabled', PermissionException::class];
         yield 'insufficient_scope' => [403, 'insufficient_scope', PermissionException::class];
+        yield 'phone_not_verified' => [403, 'phone_not_verified', PermissionException::class];
+        yield 'sender_id_not_allowed' => [403, 'sender_id_not_allowed', PermissionException::class];
         yield 'forbidden' => [403, 'forbidden', PermissionException::class];
         yield 'not_found' => [404, 'not_found', NotFoundException::class];
         yield 'method_not_allowed' => [405, 'method_not_allowed', ApiException::class];

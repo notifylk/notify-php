@@ -38,6 +38,7 @@ final class Messages extends AbstractResource
      *     channel?: Channel|string|null,
      *     unicode?: bool|null,
      *     save_contacts?: bool|null,
+     *     save_to_group_id?: string|null,
      *     scheduled_at?: \DateTimeInterface|string|null,
      *     client_ref?: string|null,
      * } $params the request body, keyed by the API's field names. `scheduled_at`
@@ -77,6 +78,7 @@ final class Messages extends AbstractResource
      *         channel?: Channel|string|null,
      *         unicode?: bool|null,
      *         save_contacts?: bool|null,
+     *         save_to_group_id?: string|null,
      *         client_ref?: string|null,
      *     }>,
      *     scheduled_at?: \DateTimeInterface|string|null,

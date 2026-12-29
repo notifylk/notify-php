@@ -32,6 +32,8 @@ final class ExceptionFactory
         'account_inactive' => PermissionException::class,
         'api_access_not_enabled' => PermissionException::class,
         'insufficient_scope' => PermissionException::class,
+        'phone_not_verified' => PermissionException::class,
+        'sender_id_not_allowed' => PermissionException::class,
         'forbidden' => PermissionException::class,
         'not_found' => NotFoundException::class,
         'invalid_idempotency_key' => IdempotencyException::class,

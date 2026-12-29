@@ -67,6 +67,22 @@ final class ResourcesTest extends ApiTestCase
         self::assertTrue($result->isReplayed());
     }
 
+    #[Test]
+    public function save_to_group_id_is_sent_on_a_send_and_on_each_bulk_item(): void
+    {
+        $this->http->addResponse($this->json(201, ['data' => ['campaign' => Spec::example('Campaign'), 'messages' => []]]));
+        $this->http->addResponse($this->json(200, ['data' => ['results' => []]]));
+        $message = ['from' => 'MyBrand', 'to' => '+94771234567', 'body' => 'Hello!', 'save_to_group_id' => 'grp_01JDQ3X7KD8M2N5P6R0T4VWXYZ'];
+        $bulk = ['messages' => [$message, ['save_to_group_id' => null] + $message]];
+
+        $client = $this->client();
+        $client->messages->send($message);
+        $client->messages->sendBulk($bulk);
+
+        self::assertSame($message, json_decode((string) $this->requests()[0]->getBody(), true));
+        self::assertSame($bulk, json_decode((string) $this->requests()[1]->getBody(), true));
+    }
+
     /**
      * @return iterable<string, array{\DateTimeInterface, string}>
      */
